@@ -345,7 +345,7 @@ class Audio(Module):
         s = self.dsp()  # as saved: checked
         if not self.setup_done():
             return
-        if dsp_settings.presets_stale(s):
+        if dsp_settings.presets_stale(s, convert.converter_version()):
             self._start_reconvert()
         elif s.get("enabled"):
             await asyncio.to_thread(self.worker.run, ["enable"])
@@ -366,8 +366,13 @@ class Audio(Module):
             await self.run_setup()
             return
         s = self.dsp()
-        if dsp_settings.presets_stale(s):
-            logger.warning("[audio] presets were made with other extras (conversion interrupted?), converting again")
+        converter = convert.converter_version()
+        if dsp_settings.presets_stale(s, converter):
+            if dsp_settings.presets_stale(s):
+                logger.warning("[audio] presets were made with other extras (conversion interrupted?), converting again")
+            else:
+                logger.info("[audio] presets were made by converter %s, this plugin brings %s: converting again",
+                            s["setup"].get("converterVersion"), converter)
             self._start_reconvert()  # applies the preset when done
         elif s.get("enabled"):
             await self._apply_current(force_restart=not dsp_runtime.unit_installed())
@@ -480,7 +485,7 @@ class Audio(Module):
                 self.setup_last = ev
                 self._emit_threadsafe({"kind": "setup", **ev})
             if ev["status"] == "done":
-                if dsp_settings.presets_stale(self.dsp()):
+                if dsp_settings.presets_stale(self.dsp(), convert.converter_version()):
                     self._start_reconvert()
                 elif self.should_run():
                     await self._apply_current(force_restart=True)

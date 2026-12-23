@@ -146,6 +146,7 @@ def run_setup(progress: Progress, force: bool = False, use_network: bool = True,
     all_present = all(v for p in presets.values() for v in p.values())
     setup_prev = st.get("setup", {})
     if all_present and not force and setup_prev.get("extrasSignature") == sig \
+            and setup_prev.get("converterVersion") == convert.converter_version() \
             and setup_prev.get("xmlSha256") == (prov or {}).get("xml_sha256") \
             and setup_prev.get("targetSink") == sink["name"]:
         _emit(progress, "convert", "skipped", "Presets up to date")

@@ -108,8 +108,8 @@ def extras_flags(extras: Dict[str, Any], allow_virtual_bass: bool = False) -> Li
     flags: List[str] = []
     if extras.get("autogain", True):
         flags += ["--enable", "autogain"]
-    if not extras.get("dialog", True):
-        flags += ["--disable", "dialog"]
+    # The converter ships the dialog enhancer bypassed since v2026.11: ask for it either way.
+    flags += ["--enable" if extras.get("dialog", True) else "--disable", "dialog"]
     if not extras.get("regulator", True):
         flags += ["--disable", "regulator"]
     if extras.get("virtualBass", False) and allow_virtual_bass:
@@ -149,7 +149,10 @@ def convert_one(xml: str, profile: str, voicing: str, target_sink: str, extras: 
     os.makedirs(tmp, exist_ok=True)
     cmd = [venv_python(), os.path.join(paths.CONVERTER_DIR, "dolby_to_pipewire.py"), xml,
            "--profile", profile, "--variant", voicing, "--target-sink", target_sink,
-           "--prefix", f"allycompanion_{profile}", "--output-dir", tmp, "--no-activate", "--force", "--no-color",
+           "--prefix", f"allycompanion_{profile}", "--pipewire-confd-dir", tmp, "--no-activate", "--force", "--no-color",
+           # Headphones are the plugin's own job (jackwatch): no WirePlumber hook from the converter, which
+           # would otherwise refuse a folder that is not PipeWire's own (v2026.11).
+           "--speaker-port-hook", "off",
            *extras_flags(extras, allow_virtual_bass)]
     env = user_env({"LV2_PATH": f"{paths.LV2_DIR}:/usr/lib/lv2", "PYTHONDONTWRITEBYTECODE": "1"})
     r = run(cmd, timeout=900, env=env, cwd=paths.CONVERTER_DIR)

@@ -45,7 +45,8 @@ def cmd_convert(a) -> Any:
     st = settings.load()
     results = convert.convert_all(xml, sink["name"], st["extras"],
                                   progress=lambda pct, msg: progress({"step": "convert", "percent": round(pct, 1), "message": msg}))
-    settings.update_section("setup", {"extrasSignature": settings.extras_signature(st["extras"])})
+    settings.update_section("setup", {"extrasSignature": settings.extras_signature(st["extras"]),
+                                      "converterVersion": convert.converter_version()})
     return results
 
 
