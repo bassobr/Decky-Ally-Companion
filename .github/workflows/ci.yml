@@ -26,7 +26,7 @@ jobs:
       - run: pnpm run typecheck
       - run: pnpm audit --prod --audit-level=high
       - name: Scripts
-        run: bash -n install.sh scripts/*.sh shim/build.sh bpf/build.sh
+        run: bash -n install.sh scripts/*.sh bpf/build.sh
       - name: Assemble runtime pieces (converter, LV2 bundle)
         run: |
           scripts/assemble-converter.sh
@@ -62,14 +62,3 @@ jobs:
           python3 -m pip install --quiet pytest
           python3 -m pytest tests/ -q
 
-  # bin/liballycaps*.so are committed; the pinned container must reproduce them bit for bit.
-  shim:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Rebuild the Steam client shim and compare
-        run: |
-          CONTAINER_ENGINE=docker shim/build.sh
-          git diff --exit-code --stat -- bin/liballycaps.so bin/liballycaps64.so

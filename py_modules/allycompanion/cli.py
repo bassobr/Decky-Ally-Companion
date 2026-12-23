@@ -7,7 +7,7 @@ import json
 import shutil
 import sys
 
-from . import cleanup, device, diagnostics, paths, settings, userfs
+from . import cleanup, conflicts, device, diagnostics, paths, settings, userfs
 from .log import logger
 
 
@@ -23,6 +23,7 @@ async def _uninstall_all() -> None:
         return None
 
     reg.bind(s, Context(lambda: None, emit))
+    reg.set_blocked(conflicts.blocked())  # what other plugins drive stays theirs: released, not reverted
     await reg.uninstall()
 
 

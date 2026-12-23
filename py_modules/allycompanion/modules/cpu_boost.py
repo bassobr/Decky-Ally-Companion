@@ -76,7 +76,7 @@ class CpuBoost(Module):
         return self.enabled if self._override is None else self._override
 
     async def reapply_if_enabled(self, force: bool = False) -> None:
-        if not self.active or not self.supported()[0]:
+        if not self.active or not self.supported()[0] or self.blocked_by():
             return
         try:
             await self.apply()
@@ -131,6 +131,8 @@ class CpuBoost(Module):
         return sysfs.read_str(sysfs.p(BOOST)) == "0"
 
     async def apply(self) -> None:
+        if self.blocked_by():
+            return
         sysfs.write_str(sysfs.p(BOOST), "0")
         logger.info("[cpu_boost] boost disabled")
         if self.cap_slips():
@@ -140,6 +142,8 @@ class CpuBoost(Module):
         # A kick in flight puts the old cap back when it ends: let it end before the cap is lifted.
         await cancel_task(self._watch_task)
         self._watch_task = None
+        if self.blocked_by():
+            return
         async with self._lock:
             sysfs.write_str(sysfs.p(BOOST), "1")
             # The re-sent cap is a frequency-QoS request that survives boost=1; lift it explicitly.
@@ -196,6 +200,8 @@ class CpuBoost(Module):
     async def kick_cap(self, reason: str) -> None:
         """Re-send scaling_max_freq on every policy."""
         async with self._lock:
+            if self.blocked_by():
+                return
             if sysfs.read_str(sysfs.p(BOOST)) != "0":
                 sysfs.write_str(sysfs.p(BOOST), "0")
             saved = []
@@ -214,7 +220,7 @@ class CpuBoost(Module):
             logger.info("[cpu_boost] cap kicked on %d policies (%s)", len(saved), reason)
 
     async def _on_power_event(self, event: Dict[str, str]) -> None:
-        if not self.active or not self.cap_slips() or not self.cfg.get("refreshOnCharger", True):
+        if not self.active or not self.cap_slips() or not self.cfg.get("refreshOnCharger", True) or self.blocked_by():
             return
         if event.get("ACTION") != "change" or event.get("POWER_SUPPLY_TYPE") != "Mains":
             return
@@ -236,7 +242,7 @@ class CpuBoost(Module):
         await self.notify()
         while loop.time() < self._watch_until:
             await asyncio.sleep(WATCH_POLL_S)
-            if not self.active:
+            if not self.active or self.blocked_by():
                 return
             if self._kick_requested:
                 self._kick_requested = False

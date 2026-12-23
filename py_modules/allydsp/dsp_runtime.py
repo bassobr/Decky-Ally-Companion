@@ -64,6 +64,10 @@ def is_active(max_age: float = 0.0) -> bool:
     return value
 
 
+def is_enabled() -> bool:
+    return systemctl("is-enabled", paths.UNIT_NAME).out.strip() == "enabled"
+
+
 def enable(on: bool = True) -> None:
     r = systemctl("enable" if on else "disable", paths.UNIT_NAME)
     if not r.ok and "does not exist" not in r.err:

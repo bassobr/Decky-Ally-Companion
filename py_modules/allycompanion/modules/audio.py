@@ -271,6 +271,8 @@ class Audio(Module):
         if jack:
             jack.subscribe(self._on_jack_switch)
         self.jack.start(self.should_run)
+        if self.should_run() and dsp_runtime.unit_installed() and not await asyncio.to_thread(dsp_runtime.is_enabled):
+            await asyncio.to_thread(dsp_runtime.enable, True)  # released while another plugin was there
         if self.setup_done():
             await self._reconcile()
         elif asus_fetch.current_xml():
@@ -292,6 +294,15 @@ class Audio(Module):
 
     async def _on_jack_switch(self, inserted: bool) -> None:
         self.jack.kick()
+
+    async def release(self, by: str) -> None:
+        """Another plugin processes the speakers: this plugin's filter chain must not run next to it,
+        now or after the next login. Presets and settings stay for when it is gone."""
+        if not os.path.exists(dsp_paths.UNIT_PATH):
+            return
+        await asyncio.to_thread(dsp_runtime.stop)
+        await asyncio.to_thread(dsp_runtime.enable, False)
+        logger.info("[audio] %s drives the speakers: filter chain stopped and not autostarted", by)
 
     async def uninstall(self) -> None:
         # In-process: the cleanup runs after the plugin directory (and the worker) is gone.

@@ -25,6 +25,16 @@ export function isActive(m?: ModuleStatus): boolean {
   return !!m && m.supported && m.state !== "blocked";
 }
 
+/** The plugin that drives one part of a module (the battery's charge limit, the vibration strength, ...). */
+export function partBlockedBy(m: ModuleStatus | undefined, part: string): string | undefined {
+  return m?.blockedFeatures?.[part];
+}
+
+/** In place of a control whose part another plugin drives. */
+export function TakenField({ label, by }: { label: string; by: string }) {
+  return <Field label={label} focusable description={`${by} is installed and drives this. Uninstall it in Decky to set it here.`} />;
+}
+
 /** The switch of a toggle module with its state underneath. */
 export function ModuleToggle({ m, label, description, onChange }: {
   m: ModuleStatus;

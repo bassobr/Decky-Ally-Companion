@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.6.0 (2026-12-23)
+
+Decky Loader 4 and Steam's December 2026 client:
+- Requires Decky Loader 4.0. The stable Steam client of December 2026 builds its UI as ES modules;
+  Decky Loader 4 supports only that client, and the plugin now finds what the gamepad layout fix
+  changes in Steam (the button table, the controller store, the handheld picture) through
+  @decky/ui 5 instead of Steam's former webpack registry. Before, the layout fix's UI half and the
+  controller picture failed on that client.
+- @decky/ui 5.0.4 and @decky/api 1.2.0, the versions Decky Loader 4 ships.
+- Gamepad layout: the fix works in Steam's UI alone now and takes effect at once, without a Steam
+  restart. The Steam client of December 2026 is 64-bit and keeps the controller's capability mask in
+  code, where the Steam client shim (an LD_PRELOAD library through a drop-in of
+  steam-launcher.service) found nothing; trackpads and touch-sensitive sticks stayed in Steam's
+  controller settings and the module reported an error. Trackpads, touch-sensitive sticks and the
+  lower rear pair are now hidden by clearing their capability bits where Steam's UI reads them. The
+  shim is gone from the plugin; its drop-in and files from 0.5.x are removed on the first start.
+- Battery: the charge limit slider is gone; the limit is Steam's own setting (Settings > Power),
+  which the page shows. "Charge to 100 % once" stays and puts Steam's limit back afterwards.
+
+Other Decky plugins: Ally Companion never writes over them.
+- Recognises far more plugins that drive the same hardware: ORIGAMI, Handheld Daemon,
+  SimpleDeckyTDP, PowerControl, Ally Vibe Control, Ally Impulse, Ally CPU Boost Disabler,
+  AllyFanControl, Ambideck, Decky Ally RGB, Ally RGB, Ally Audio, AllyDeckyCompanion, ROG Ally,
+  besides Ally Fix, Ally DSP, HueSync and Ally Center (which also drives the charge limit and the
+  controller power saving). They are found by the name in their plugin.json, not by folder name.
+- Where another plugin drives only a part, only that part is left to it: the charge limit or the
+  controller power saving (battery health and the boot sound stay), the grip vibration strength or
+  the trigger rumble, a game profile's performance profile. The page says which plugin drives it.
+- A plugin disabled in Decky still counts: the feature comes back once it is uninstalled.
+- A plugin installed while Ally Companion runs is noticed within 2 s, and before any write from the
+  background (fan watchdog, cap refresh after charger events, battery lighting, vibration after a
+  re-enumeration, "charge to 100 % once"). The modules it takes over stop at once.
+- What is Ally Companion's own stops acting next to the other plugin: the speaker DSP unit is
+  stopped and no longer autostarted, the gamepad layout drop-in and the gyro override are removed
+  (not Ally Fix's), the rumble filter is detached.
+- Uninstalling Ally Companion no longer reverts what another plugin drives. Before, the cleanup
+  reverted every module, and with Ally Fix installed it removed Ally Fix's layout drop-in and gyro
+  override.
+- Pages showed a blocked module as active after some events; every status now says so.
+
 ## 0.5.6 (2026-10-08)
 
 - In-app updates: the new version now replaces the old Quick Access panel itself, about 3 s after

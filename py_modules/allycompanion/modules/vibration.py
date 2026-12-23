@@ -12,6 +12,9 @@ Enhanced Vibration (Armoury Crate's "Xbox-recommended waveform", `5A D1 1F`) is 
 intensity switch. While it is on, a HID-BPF program caps the driver's rumble magnitudes at the
 MCU's 100 (the driver sends up to 127, which rattles). "Mirror to triggers" (Xbox Ally X only)
 copies grip rumble onto the impulse triggers through the same program.
+
+Another plugin may drive the grip strength (STRENGTH) or the trigger rumble (TRIGGERS) alone; the
+module then leaves that part to it and keeps the rest. Enhanced Vibration goes with the module.
 """
 from __future__ import annotations
 
@@ -34,6 +37,8 @@ REBIND_DELAYS_S = (1.0, 2.0, 3.0, 4.0, 5.0)  # cumulative ~1/3/6/10/15 s after t
 
 CMD_SET_INTENSITY = 0x06
 CMD_SET_ENHANCED = 0x1F
+STRENGTH = "strength"  # parts another plugin may drive (conflicts.py)
+TRIGGERS = "triggers"
 
 EVIOCGBIT_FF = 0x80204535
 EVIOCSFF = 0x40304580
@@ -129,6 +134,14 @@ class Vibration(Module):
     def mirror_triggers(self) -> bool:
         return bool(self.cfg.get("mirror_triggers")) and device.has_impulse_triggers()
 
+    async def set_enabled(self, on: bool) -> None:
+        self.check_feature(STRENGTH)  # the switch is the strength's
+        await super().set_enabled(on)
+
+    async def change_options(self, opts: Dict[str, Any]) -> None:
+        self.check_feature(STRENGTH)
+        await super().change_options(opts)
+
     def set_options(self, opts: Dict[str, Any]) -> bool:
         values: Dict[str, Any] = {}
         if "linked" in opts:
@@ -158,10 +171,14 @@ class Vibration(Module):
         return self._read_hw() == self.intensity
 
     async def apply(self) -> None:
+        if self.blocked_by(STRENGTH):
+            return
         self._write_hw(*self.intensity)
         logger.info("[vibration] intensity %d/%d", *self.intensity)
 
     async def revert(self) -> None:
+        if self.blocked_by(STRENGTH):
+            return
         self._write_hw(*FACTORY)
         logger.info("[vibration] intensity back to factory %d/%d", *FACTORY)
 
@@ -191,6 +208,13 @@ class Vibration(Module):
         self._rebind_task = None
         self._close_ff()
 
+    async def release(self, by: str) -> None:
+        self._close_ff()  # the packet filter is this plugin's; intensity and the flag are the MCU's
+
+    async def on_conflicts_changed(self) -> None:
+        self._sync_ff_filter()  # the trigger mirror goes or comes back
+        await self.reapply_if_enabled()  # the strength, if it became free again
+
     async def on_resume(self, slept_s: float) -> None:
         if self._wants_controller():
             self._hw = None
@@ -213,6 +237,7 @@ class Vibration(Module):
         self._sync_ff_filter()
 
     async def set_mirror(self, on: bool) -> None:
+        self.check_feature(TRIGGERS)
         if not device.has_impulse_triggers():
             raise RuntimeError("Trigger rumble needs a ROG Xbox Ally X")
         self.update_cfg({"mirror_triggers": bool(on)})
@@ -274,7 +299,7 @@ class Vibration(Module):
             logger.warning("[vibration] intensity %d/%d sent, echo unconfirmed", left, right)
 
     def _resend_enhanced(self) -> None:
-        if not self.enhanced or not self.supported()[0]:
+        if not self.enhanced or not self.supported()[0] or self.blocked_by():
             return
         try:
             if not ally_hid.send_xpad(CMD_SET_ENHANCED, b"\x01"):
@@ -287,7 +312,10 @@ class Vibration(Module):
 
     # ------------------------------------------------------------- FF packet filter
     def _ff_flags(self) -> int:
-        return (hidbpf.FLAG_CLAMP if self.enhanced else 0) | (hidbpf.FLAG_MIRROR if self.mirror_triggers else 0)
+        if self.blocked_by():
+            return 0
+        mirror = self.mirror_triggers and not self.blocked_by(TRIGGERS)
+        return (hidbpf.FLAG_CLAMP if self.enhanced else 0) | (hidbpf.FLAG_MIRROR if mirror else 0)
 
     def _sync_ff_filter(self, force: bool = False) -> None:
         flags = self._ff_flags()
@@ -338,13 +366,14 @@ class Vibration(Module):
         error = ""
         for delay in REBIND_DELAYS_S:
             await asyncio.sleep(delay)
-            if not self._wants_controller():
+            if not self._wants_controller() or self.blocked_by():
                 return
             self._sync_ff_filter()
-            if not (self.enabled or self.enhanced):
+            strength = self.enabled and not self.blocked_by(STRENGTH)
+            if not (strength or self.enhanced):
                 continue
             try:
-                if self.enabled:
+                if strength:
                     self._write_hw(*self.intensity)
                 if self.enhanced:
                     ally_hid.send_xpad(CMD_SET_ENHANCED, b"\x01")

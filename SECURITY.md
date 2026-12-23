@@ -12,14 +12,15 @@ module may change, each reverted when the plugin is removed:
 | Module | Path |
 |---|---|
 | gyro | `/etc/inputplumber/devices.d/50-rog_xbox_ally.yaml`, one line in `~/.local/share/Steam/steam_dev.cfg` |
-| gamepad layout | `~/.local/lib/ally-companion/`, `~/.config/systemd/user/steam-launcher.service.d/zz-ally-companion-gamepad-layout.conf` (the shim log `~/.local/state/ally-companion-allycaps.log` stays) |
+| gamepad layout | nothing: it changes Steam's UI in memory only. The shim files of 0.5.x (`~/.local/lib/ally-companion/`, `~/.config/systemd/user/steam-launcher.service.d/zz-ally-companion-gamepad-layout.conf`, `~/.local/state/ally-companion-allycaps.log`) are removed |
 | audio | `~/.config/systemd/user/ally-companion-dsp.service` |
 | microphone, headphone EQ | `~/.config/systemd/user/ally-companion-mic.service`, `~/.config/systemd/user/ally-companion-hp.service` |
 | backups | `~/Documents/Ally Companion/` (only when a backup is made; not removed) |
 | news | `~/Downloads/BIOS-<board>-<version>/` (only when the BIOS download is used; not removed) |
 
 On removal, CPU boost, fan control, vibration strength and Enhanced Vibration go back to the
-firmware defaults. The charge limit, MCU power saving and the boot sound stay as they were set. The
+firmware defaults, except where another installed plugin drives them: those stay as that plugin
+set them. The charge limit, MCU power saving and the boot sound stay as they were set. The
 rings keep their last colour until the next sleep; from SteamOS 3.9.2 on (Linux 7.2) they are dark
 after that, because the kernel's LED class can no longer hold the colour (the plugin sets the
 colour through the controller and leaves the driver's copy black).
@@ -64,7 +65,8 @@ value from `settings.json`, and the limits below hold whoever asks:
 - **Headphone EQ**: only profiles listed in AutoEQ's index are fetched, by their path inside
   AutoEQ's results. Filter values are bounded and the preamp is lowered until the summed response
   of all filters stays at or below 0 dB, so a profile can attenuate but never boost.
-- **Charge limit**: never below steamos-manager's suggested minimum (50 % when it has none).
+- **Charge limit**: set in Steam's own settings; after "charge to 100 % once" the plugin puts back
+  the limit from before, never below steamos-manager's suggested minimum (50 % when it has none).
 
 What a process running as the user can still do is change the settings this plugin applies,
 within these limits (vibration strength, lighting, fan curves, profiles). That needs no privilege
@@ -121,8 +123,8 @@ versions can be reinstalled with `install.sh`.
   published SHA-256 nothing is downloaded.
 - Headphone EQ profiles are text files from the AutoEQ repository on GitHub, parsed into filter
   parameters; nothing from them is executed.
-- The prebuilt binaries in `bin/` (Steam client shim, BPF object) come from Ally Fix and are built
-  from the sources in `shim/` and `bpf/` in containers pinned by image digest and Debian snapshot
-  date. CI rebuilds the shim and fails when it differs from the committed one; the BPF object
-  depends on the build host's kernel BTF and is rebuilt by hand. The LSP LV2 bundle is fetched
+- The prebuilt BPF object in `bin/` comes from Ally Fix and is built from the sources in `bpf/` in
+  a container pinned by image digest and Debian snapshot date; it depends on the build host's
+  kernel BTF and is rebuilt by hand. Nothing is loaded into Steam's processes (up to 0.5.x a shim
+  was, through LD_PRELOAD). The LSP LV2 bundle is fetched
   from the SteamOS package mirror and checked against a pinned SHA-256 at build time.

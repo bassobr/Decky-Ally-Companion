@@ -40,6 +40,8 @@ export interface ModuleStatus<D = any> {
   message: string;
   details: Partial<D> & { error?: string };
   blockedBy?: string;
+  /** Parts another plugin drives (part -> plugin name), e.g. battery "charge_limit". */
+  blockedFeatures?: Record<string, string>;
 }
 
 // ---- details() of each backend module (py_modules/allycompanion/modules/*.py) ----------------
@@ -81,9 +83,7 @@ export interface VibrationDetails {
   mirrorTriggers: boolean; mirrorSupported: boolean; hw: number[] | null; ffFilter: string; ffError: string;
 }
 export interface GyroDetails { mode: "simple" | "complex" | "deck"; override: string; steamCfgPresent: boolean; targets: string[]; deckUhid: boolean }
-export interface GamepadLayoutDetails {
-  nativeReady: boolean; shimActive: boolean; shimPatched: boolean | null; ui: UiPatchResult | null; restartPending: boolean;
-}
+export interface GamepadLayoutDetails { ui: UiPatchResult | null }
 export interface CpuBoostDetails {
   boost: string | null; capSlips: boolean; refreshOnCharger: boolean; overCapCores: number; policies: number; kicks: number;
   lastKick: string; override: boolean | null; watching: boolean;
@@ -97,7 +97,7 @@ export interface HealthSample { d: string; h: number; e: number | null; c: numbe
 export interface BatteryDetails {
   capacity: number | null; status: string | null; healthPct: number | null; energyFullWh: number | null;
   energyDesignWh: number | null; cycles: number | null; powerW: number; chargeLimit: number | null;
-  chargeLimitSupported: boolean; chargeLimitMin: number; mcuPowersave: boolean | null; bootSound: boolean | null;
+  chargeLimitSupported: boolean; mcuPowersave: boolean | null; bootSound: boolean | null;
   pendingReboot: boolean; fullOnce: boolean; history: HealthSample[];
 }
 export interface LightingValues { mode: string; color: string; color2: string; brightness: number; speed: string }

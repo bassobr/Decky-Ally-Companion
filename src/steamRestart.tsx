@@ -2,9 +2,9 @@ import { ConfirmModal, showModal } from "@decky/ui";
 import { restartSteamService } from "./backend";
 
 /**
- * One restart for everything that needs it. The backend restarts Steam's user service, which gives
- * the client a fresh environment (the gamepad layout shim comes in through LD_PRELOAD); Steam's own
- * restart keeps the old environment and is only the fallback outside gaming mode.
+ * One restart for everything that needs it (the gyro fix's steam_dev.cfg line). The backend restarts
+ * Steam's user service, which starts the client afresh; Steam's own restart is the fallback outside
+ * gaming mode.
  */
 export async function restartSteam(): Promise<void> {
   try {

@@ -9,12 +9,18 @@ asyncio.to_thread.
 Status states: applied, not_applied, error, stale, restart_pending, not_supported, info (a
 module without an enabled flag), blocked (another plugin drives the same hardware; set by the
 registry).
+
+Another plugin may drive a whole module or only parts of it (conflicts.py). Then this plugin never
+writes there: not on start, not after resume, not from its own background work and not when it
+reverts or is uninstalled. Background paths ask `blocked_by()` right before they write, which looks
+at the plugins folder again if it changed, so a plugin installed a moment ago already counts.
 """
 from __future__ import annotations
 
 import asyncio
 from typing import Any, Awaitable, Callable, Dict, Optional, Set, Tuple
 
+from . import conflicts
 from .log import logger
 
 
@@ -30,7 +36,8 @@ class Context:
         self.settings = settings or {}  # the whole settings tree, read-only for modules
         self.running_app: Optional[str] = None
         self.modules: Dict[str, "Module"] = {}  # the other modules, for the profiles module
-        self.blocked: Dict[str, str] = {}  # module id -> plugin that drives the same hardware
+        self.blocked: Dict[str, str] = {}  # feature (module id or "module.part") -> plugin that drives it
+        self.check_conflicts: Callable[[], None] = lambda: None  # set by the registry
 
 
 _background: "Set[asyncio.Task]" = set()
@@ -94,6 +101,20 @@ class Module:
     def enabled(self) -> bool:
         return bool(self.cfg.get("enabled", False))
 
+    # ------------------------------------------------------------- other plugins
+    def blocked_by(self, feature: Optional[str] = None) -> Optional[str]:
+        """The plugin that drives this module, or one part of it; None: this plugin may write.
+        On the event loop only (it may update the registry's table)."""
+        if not self.ctx:
+            return None
+        self.ctx.check_conflicts()
+        return conflicts.blocked_by(self.ctx.blocked, self.id, feature)
+
+    def check_feature(self, feature: Optional[str] = None) -> None:
+        by = self.blocked_by(feature)
+        if by:
+            raise RuntimeError(f"{by} is installed and drives this; uninstall it in Decky first")
+
     # ------------------------------------------------------------- hooks for subclasses
     def supported(self) -> Tuple[bool, str]:
         return True, ""
@@ -139,6 +160,15 @@ class Module:
     async def on_app_changed(self, app_id: Optional[str]) -> None:
         """The running game changed (None: back in the library)."""
 
+    async def release(self, by: str) -> None:
+        """Another plugin drives this module (installed meanwhile, or already at the start, or this
+        plugin is being uninstalled): take back what is this plugin's own and would keep acting next
+        to it (a unit, a drop-in, an override file, a packet filter). Never writes a value the other
+        plugin drives; background work is already stopped (stop())."""
+
+    async def on_conflicts_changed(self) -> None:
+        """Parts of this running module were taken by another plugin or became free again."""
+
     async def uninstall(self) -> None:
         """Plugin removed: revert everything this module changed outside the plugin directory."""
         if self.toggle and self.enabled:
@@ -159,7 +189,7 @@ class Module:
             await self.reapply_if_enabled(force=True)
 
     async def reapply_if_enabled(self, force: bool = False) -> None:
-        if not (self.enabled or (force and not self.toggle)) or not self.supported()[0]:
+        if not (self.enabled or (force and not self.toggle)) or not self.supported()[0] or self.blocked_by():
             return
         try:
             await self.apply()
@@ -207,8 +237,18 @@ class Module:
                                "enabled": self.enabled, "state": "not_supported", "message": reason,
                                "details": {}}
         if not ok:
-            return out
+            return self._with_conflicts(out)
         # details() and is_applied() read files and run systemctl/busctl: off the event loop
         state, message, details = await asyncio.to_thread(self._status_parts)
         out.update({"state": state, "message": message, "details": details})
+        return self._with_conflicts(out)
+
+    def _with_conflicts(self, out: Dict[str, Any]) -> Dict[str, Any]:
+        """What other plugins drive of this module, in every status it reports."""
+        table = self.ctx.blocked if self.ctx else {}
+        by = table.get(self.id)
+        if by and out.get("supported"):
+            out.update({"state": "blocked", "blockedBy": by,
+                        "message": f"{by} is installed and drives the same hardware"})
+        out["blockedFeatures"] = conflicts.features_of(table, self.id)
         return out

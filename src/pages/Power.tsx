@@ -1,9 +1,8 @@
-import { ButtonItem, DialogBody, DialogControlsSection, DialogControlsSectionHeader, Field, SliderField, ToggleField } from "@decky/ui";
-import { useEffect, useState } from "react";
+import { ButtonItem, DialogBody, DialogControlsSection, DialogControlsSectionHeader, Field, ToggleField } from "@decky/ui";
+import { useState } from "react";
 import { type Curve, CurveEditor } from "../components/CurveEditor";
 import { FocusStop } from "../components/FocusStop";
-import { InfoField, isActive, ModuleToggle } from "../components/ModuleRow";
-import { useDebounced } from "../hooks/useDebounced";
+import { InfoField, isActive, ModuleToggle, partBlockedBy, TakenField } from "../components/ModuleRow";
 import { batteryPower, useLive } from "../hooks/useLive";
 import { mod, useModule } from "../store";
 import type { BatteryDetails, CpuBoostDetails, FanDetails, HealthSample, ModuleStatus } from "../types";
@@ -105,9 +104,8 @@ function Battery({ m }: { m: ModuleStatus<BatteryDetails> }) {
   const d = m.details;
   const b = useLive()?.battery;
   const power = batteryPower(b);
-  const [limit, setLimit] = useState<number>(d.chargeLimit ?? 100);
-  useEffect(() => setLimit(d.chargeLimit ?? 100), [d.chargeLimit]);
-  const send = useDebounced((v: number) => void mod.action("battery", "set_charge_limit", { level: v >= 100 ? null : v }));
+  const limitBy = partBlockedBy(m, "charge_limit");
+  const mcuBy = partBlockedBy(m, "mcu_powersave");
   if (!m.supported) return null;
   return (
     <DialogControlsSection>
@@ -115,19 +113,21 @@ function Battery({ m }: { m: ModuleStatus<BatteryDetails> }) {
       <InfoField label="Charge" value={b?.capacity != null ? `${b.capacity} % · ${b.status}` : null} />
       <InfoField label="Health" value={d.healthPct != null ? `${d.healthPct} % (${d.energyFullWh} of ${d.energyDesignWh} Wh)` : null} />
       <InfoField label={power.label} value={power.value} />
-      {d.chargeLimitSupported && (
-        <SliderField label="Charge limit" value={limit} min={Math.max(50, d.chargeLimitMin ?? 50)} max={100} step={5} showValue
-          valueSuffix=" %" description={limit >= 100 ? "No limit" : "Charging stops here. Same setting as in Steam's power settings."}
-          onChange={(v) => { setLimit(v); send(v); }} />
+      {d.chargeLimitSupported && limitBy && <TakenField label="Charge limit" by={limitBy} />}
+      {d.chargeLimitSupported && !limitBy && (
+        <Field label="Charge limit" focusable description="Set in Steam's power settings.">
+          {d.fullOnce ? "Lifted until full" : d.chargeLimit != null ? `${d.chargeLimit} %` : "No limit"}
+        </Field>
       )}
-      {d.chargeLimitSupported && (d.chargeLimit != null || d.fullOnce) && (
+      {d.chargeLimitSupported && !limitBy && (d.chargeLimit != null || d.fullOnce) && (
         <ButtonItem layout="below"
           description={d.fullOnce ? "Charging to 100 %; the limit comes back once the battery is full." : "Lifts the limit until the battery is full, then sets it again."}
           onClick={() => void mod.action("battery", d.fullOnce ? "cancel_full_once" : "charge_full_once")}>
           {d.fullOnce ? "Cancel the full charge" : "Charge to 100 % once"}
         </ButtonItem>
       )}
-      {d.mcuPowersave !== null && (
+      {d.mcuPowersave !== null && mcuBy && <TakenField label="Controller power saving in sleep" by={mcuBy} />}
+      {d.mcuPowersave !== null && !mcuBy && (
         <ToggleField label="Controller power saving in sleep" checked={!!d.mcuPowersave}
           description="On: less drain in sleep, but the controller forgets vibration and lighting settings (this plugin re-sends them)."
           onChange={(on) => void mod.action("battery", "set_mcu_powersave", { on })} />

@@ -144,6 +144,8 @@ class Lighting(Module):
 
     async def apply(self) -> None:
         async with self._lock:  # resume, game profiles and the UI may apply at the same time
+            if self.blocked_by():
+                return
             eff = self.effective()
             mode = eff["mode"]
             await self._stop_battery()
@@ -250,6 +252,8 @@ class Lighting(Module):
             cap, charging = self._battery_state()
             rgb, mode = battery_color(cap, charging)
             key = (rgb, mode)
+            if self.blocked_by():
+                return
             if key != last:
                 eff = self.effective()
                 try:
@@ -264,7 +268,7 @@ class Lighting(Module):
         self._battery_task = None
 
     async def _on_power(self, event: Dict[str, str]) -> None:
-        if self.enabled and self.effective()["mode"] == "battery":
+        if self.enabled and self.effective()["mode"] == "battery" and not self.blocked_by():
             async with self._lock:
                 await self._stop_battery()
                 self._battery_task = asyncio.get_running_loop().create_task(self._battery_loop())
