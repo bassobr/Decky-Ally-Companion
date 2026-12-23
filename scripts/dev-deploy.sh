@@ -15,6 +15,9 @@ cp plugin.json package.json main.py decky.pyi LICENSE THIRD_PARTY_LICENSES.md RE
 cp dist/index.js "out/deploy/$NAME/dist/"
 cp -R py_modules bin defaults "out/deploy/$NAME/"
 find "out/deploy/$NAME" -name "__pycache__" -type d -prune -exec rm -rf {} +
+# tar keeps the checkout's modes; with a umask of 077 the user could not read the plugin after the
+# chown to root (the DSP worker runs as the user from py_modules/).
+chmod -R u=rwX,go=rX "out/deploy/$NAME"
 ssh "$HOST" 'rm -rf /tmp/ally-companion-deploy && mkdir -p /tmp/ally-companion-deploy'
 COPYFILE_DISABLE=1 tar --no-xattrs -C out/deploy --exclude "._*" --exclude ".DS_Store" -cf - "$NAME" | ssh "$HOST" 'tar -C /tmp/ally-companion-deploy -xf -'
 INSTALL='set -e; D="$HOME/homebrew/plugins/Ally Companion"; $S rm -rf "$D"; $S mv "/tmp/ally-companion-deploy/Ally Companion" "$D"; $S chown -R root:root "$D"; $S systemctl restart plugin_loader; echo "deployed, plugin_loader restarted"'

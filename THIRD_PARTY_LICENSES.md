@@ -6,7 +6,6 @@ release zip contain or fetch the following third-party work.
 | Component | Use | License | Source |
 |---|---|---|---|
 | Ally Fix | Vibration, gyro, gamepad layout, CPU boost and fan modules, `uevent.py`, `steam.py`, `hidbpf.py`, `resume.py`, the module interface, `src/layoutPatch.ts`, `src/controllerArt.ts`; ported and adapted (marked in each file) | MIT, Copyright (c) 2026 lonsdaleite (text below) | https://github.com/lonsdaleite/Ally-Fix |
-| Steam client shim (`shim/allycaps.c`, `bin/liballycaps*.so`) | Patches Steam's controller capability constant in memory | MIT, from Ally Fix | as above |
 | Rumble packet filter (`bpf/ally_ff.bpf.c`, `bin/ally_ff.bpf.o`) | HID-BPF program loaded into the kernel | GPL-2.0-or-later (it calls a GPL-only kfunc), from Ally Fix | as above |
 | Ally DSP | `py_modules/allydsp` (speaker DSP runtime), updater, minisign/Ed25519 verification, `deckyfix.py`, build and release scripts | MIT, same author | https://github.com/bassobr/decky-ally-dsp |
 | LSP Plugins (`bin/lv2/lsp-plugins.lv2`, five plugin descriptions) | LV2 DSP stages run by PipeWire | LGPL-3.0-or-later, see `third_party/licenses/LGPL-3.0.txt` | https://lsp-plug.in; binary taken unmodified from the Arch Linux package `lsp-plugins-lv2` 1.2.22 as mirrored by SteamOS; source at https://github.com/lsp-plugins/lsp-plugins |

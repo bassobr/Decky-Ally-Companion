@@ -8,7 +8,7 @@ builds on those two services and on the ASUS kernel drivers.
 
 ```
 Decky Loader ── backend "Ally Companion" (root, flag "root")
-                 ├─ registry     modules, conflicts with other plugins, lifecycle fan-out
+                 ├─ registry     modules, other plugins (conflicts.py), lifecycle fan-out
                  ├─ modules      audio, vibration, gyro, gamepad_layout, cpu_boost, fan, battery,
                  │               lighting, profiles, news
                  ├─ resume       suspend detection (CLOCK_BOOTTIME − CLOCK_MONOTONIC)
@@ -28,7 +28,7 @@ Decky Loader ── backend "Ally Companion" (root, flag "root")
 Frontend ── Quick Access panel: status, sound preset for the running game, light brightness
          ── route /ally-companion/<page>: SidebarNavigation (Overview, Audio, Controller, Lighting,
             Power & battery, Game profiles, News, System)
-         ── layoutPatch.ts / controllerArt.ts: the Steam-side half of the gamepad layout module
+         ── layoutPatch.ts / controllerArt.ts: the gamepad layout module's work in Steam's UI
          ── appWatcher.ts: reports the running game (per-game presets and profiles)
          ── settingsEntry.tsx: an entry in Steam's own settings menu (route patch on /settings)
 ```
@@ -59,10 +59,10 @@ modules through four calls: `get_state`, `set_module_enabled`, `set_module_optio
 | headphones | new | `audio/hp.conf`, `ally-companion-hp.service`: AutoEQ ParametricEQ as built-in biquads (bounded, preamp so the summed response stays at or below 0 dB), smart filter on the headphone sink; runs only while the headphone route (wired) or the chosen sink (Bluetooth, USB) is in use |
 | vibration | Ally Fix | MCU `5A D1 06` / `5A D1 1F`, `vibration_intensity`, HID-BPF on the gamepad interface |
 | gyro | Ally Fix | `/etc/inputplumber/devices.d/50-rog_xbox_ally.yaml`, Steam's `steam_dev.cfg` (complex mode) |
-| gamepad_layout | Ally Fix | `~/.local/lib/ally-companion/`, drop-in `zz-ally-companion-gamepad-layout.conf` of steam-launcher.service |
+| gamepad_layout | Ally Fix | Steam's UI in memory (`src/layoutPatch.ts`: button table, controller store); removes the 0.5.x shim files (`~/.local/lib/ally-companion/`, drop-in `zz-ally-companion-gamepad-layout.conf` of steam-launcher.service) |
 | cpu_boost | Ally Fix | `cpufreq/boost`, `scaling_max_freq` of every policy; when boost goes back on, the `cur_state` of every ACPI `Processor` cooling device is written again (see SteamOS 3.9.2) |
 | fan | Ally Fix + new | `asus_custom_fan_curve` hwmon (`pwm*_enable`, auto points); from 85 °C on never below the factory curve of the active profile, read from the EC with `pwm_enable=3` |
-| battery | new | steamos-manager `BatteryChargeLimit1`, asus-armoury `mcu_powersave`, `boot_sound` |
+| battery | new | steamos-manager `BatteryChargeLimit1` (read; written only for "charge to 100 % once", the limit itself is Steam's setting), asus-armoury `mcu_powersave`, `boot_sound` |
 | lighting | new | `ally:rgb:joystick_rings` LED class, MCU `5A B3/B4/B5/BA` effects |
 | profiles | new | overrides of lighting, vibration, CPU boost and fan while a game runs; the performance profile through steamos-manager (Steam keeps one global platform profile; the one at game start is restored) |
 | news | new | Steam news API, ASUS support API, `news/known-issues.json` of this repository |
@@ -86,16 +86,76 @@ itself a filter with its own link group) in front of it, and for a target that i
 WirePlumber only looks for smart filters of that link group. The microphone module therefore
 publishes its output as a higher-priority source instead.
 
+## Other plugins
+
+Ally Companion never writes over another plugin. `conflicts.py` lists the Decky plugins that drive
+the same hardware (from their sources: the predecessors, ORIGAMI, Handheld Daemon, Ally Center,
+SimpleDeckyTDP, PowerControl, HueSync and the single-purpose Ally plugins) and what they cover: a
+whole module (`fan`) or a part of one (`battery.charge_limit`, `battery.mcu_powersave`,
+`vibration.strength`, `vibration.triggers`, `profiles.performance`). A plugin is recognised by the
+name in its `plugin.json`, whatever its folder is called.
+
+While such a plugin is installed, enabled in Decky or not, the feature stays with it: no apply, no
+re-send after resume or charger events, no revert, also not when Ally Companion is uninstalled; the
+page shows which plugin drives it. A module only takes back what is its own and would keep acting
+next to the other plugin (`release`): the speaker DSP unit is stopped and no longer autostarted, the
+gamepad layout drop-in removed (Ally Fix's is left alone), the gyro override removed if it carries
+this plugin's marker (without restarting InputPlumber, which would reset the controller the other
+plugin set up), the rumble filter detached. The feature comes back once the other plugin is
+uninstalled; disabling it is not enough, because its own drop-ins and overrides stay in place and it
+can be enabled again at any time.
+
+The registry checks `~/homebrew/plugins` at the start, every 2 s (one `scandir`; `plugin.json`
+files are read only when the folder or a plugin folder changed) and whenever a module asks before a
+background write (`Module.blocked_by`), so a plugin installed while Ally Companion runs is noticed
+before the next fan watchdog round, charger event or game start writes anything.
+
 ## Predecessors
 
-`conflicts.py` blocks the modules another plugin covers while it is installed and not disabled in
-Decky (Ally Fix, Ally DSP, HueSync, Ally Center). Once Ally Fix is gone, `migrate.py` imports its
+Ally Fix and Ally DSP are handled like any other plugin above while installed. Once Ally Fix is gone, `migrate.py` imports its
 settings into module sections that still have their defaults; the gyro module takes over overrides
 marked `managed-by: ally-fix`, the layout module removes Ally Fix's drop-in and shim copy. The audio
 module takes Ally DSP's settings, tuning XML and converter venv already while Ally DSP is installed
 (`prepare`), because Ally DSP deletes its data a minute after it is uninstalled; setup then only
 converts the presets again. Decky v3.2.9/3.2.10-pre1 often skip the uninstall hook of plugins
 without the socket workaround (Ally Fix), so their changes are still in place when the takeover runs.
+
+## Steam's UI code (Decky Loader 4)
+
+The stable Steam client of December 2026 (1797911173) builds its UI with Vite as ES modules
+(`library.js` loaded as `type="module"`, chunks `chunk~<hash>.js`); `window.webpackChunksteamui`
+is gone. Decky Loader 4.0 supports only this client: it imports Steam's modules and resolves their
+module-level scopes through its backend (CDP), and `@decky/ui` 5, which Decky provides at runtime
+as `window.DFL`, searches exports (`findModuleDetailsByExport`) and module-level variables
+(`findScopeDetailsByVar`). Export and variable names are minified and change with every build.
+
+`steamModules.ts` looks values up by shape, exports first, then variables:
+
+| What | Where in 1797911173 | Found by |
+|---|---|---|
+| button metadata table (`LeftGrip`, `RightGrip`, `*_Upper`) | module-level variable of the main chunk | `{0: {id: "None"}}` and all four grip ids |
+| controller store | module-level instance of the store class | `m_unboundControllerList`, `m_controllerList`, `GetControllers` |
+| handheld outline (`LegionGoS`) | key of Steam's icon set, exported under a minified name | an object with `LegionGoS` and `ABXYButton` components |
+
+What the layout patch relies on is unchanged in that build: the capability bits (GRIPS 10, TRACKPAD
+12, UPPERGRIPS 22, CAPJOYSTICK 24), the visibility test (`caps_filter`, plus `controller_filter` and
+`controller_exclude`, which only name Joy-Cons for these entries), the source test (`source_filter`,
+-1 hides everywhere) and the rear-button section gated on the LeftGrip entry (55). New is
+`subheader_caps_filter` on LeftGrip: with GRIPS and UPPERGRIPS both present the grips header comes
+from LeftGrip_Upper, which is also where it stays after the patch.
+
+That client is also 64-bit (`steamrt64/steam`, `steamrt64/steamclient.so`; the 32-bit
+`ubuntu12_32/steamclient.so` is still on disk but not loaded). There the Ally's capability mask
+0x160bfff is an immediate in code (`mov eax, imm32`, three sites), not the 16-byte read-only constant
+the 0.5.x shim patched through LD_PRELOAD, so the shim found nothing. The layout fix is now UI-only:
+it clears TRACKPAD and CAPJOYSTICK on the controller objects together with GRIPS, which hides the
+trackpad sections and pickers the same way (checked on the RC73XA: the layout summary lists no
+trackpads with the two bits cleared), takes effect without a Steam restart and removes the shim's
+files left by 0.5.x.
+
+Decky 4 keeps `utilities/install_plugin`, `DeckyPluginLoader.deckyState` (`publicState`,
+`setActivePlugin`) and `routerHook.addPatch`; Steam still sets `SteamUIStore`, `appStore` and
+`g_PopupManager` as globals, and the settings pages still have `/settings/...` routes.
 
 ## Root and user
 
@@ -181,7 +241,7 @@ lilv 0.28, InputPlumber 0.78.0, steamos-manager 26.4.1. What changed for the plu
 
 | Path | Content |
 |---|---|
-| `~/homebrew/plugins/Ally Companion/` | plugin code, `bin/` (shim, BPF object, LV2 bundle), `defaults/` (converter, unit template) |
+| `~/homebrew/plugins/Ally Companion/` | plugin code, `bin/` (BPF object, LV2 bundle), `defaults/` (converter, unit template) |
 | `~/homebrew/settings/Ally Companion/settings.json` | `update`, `migrated` and one section per module under `modules` |
 | `~/homebrew/data/Ally Companion/audio/` | DSP settings, tuning XML, venv, presets, active preset (user-owned) |
 | `~/homebrew/logs/Ally Companion/` | backend log, `diagnostics.txt` |

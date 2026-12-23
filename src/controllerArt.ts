@@ -11,12 +11,14 @@
  * is rendered to an SVG string at runtime and set as the background through a `<style>`
  * in every window document. Nothing is shipped: the art stays inside the client.
  *
- * Anchors: the export name `LegionGoS`, and the file name of the base rule's image
+ * Anchors: the key `LegionGoS` of Steam's icon set (an object of icon components; in the ES
+ * module client it is exported under a minified name, in the webpack client the component
+ * itself was the export `LegionGoS`), and the file name of the base rule's image
  * (`cropped_controller_config_controller.png`) to learn the hashed diagram class. Either
  * missing → stock picture, reported as a detail.
  */
 
-import { findExport } from "./webpack";
+import { findSteamValue } from "./steamModules";
 
 const STYLE_ID = "ally-companion-art";
 const BASE_IMAGE = "cropped_controller_config_controller.png";
@@ -25,7 +27,6 @@ const RETRY_MS = [500, 1000, 2000, 4000, 8000]; // a new window's sheets load af
 
 declare global {
   interface Window {
-    g_PopupManager?: any;
     __allyCompanionArtCss?: string | null;
     __allyCompanionArtHooked?: boolean;
   }
@@ -70,13 +71,19 @@ function renderElement(node: any, depth: number): string {
   return !inner && SELF_CLOSING.has(type) ? `<${type}${a}/>` : `<${type}${a}>${inner}</${type}>`;
 }
 
-function findComponent(req: any): ((props: any) => any) | null {
-  return findExport(req, "LegionGoS", (v, key) => key === "LegionGoS" && typeof v === "function")?.value ?? null;
+/** Steam's icon set: an object of components with, among many, these keys. */
+const isIconSet = (v: any) => !!v && typeof v === "object" && typeof v.LegionGoS === "function"
+  && typeof v.ABXYButton === "function";
+
+function findComponent(): ((props: any) => any) | null {
+  const hit = findSteamValue((v, key) => isIconSet(v) || (key === "LegionGoS" && typeof v === "function"));
+  if (!hit) return null;
+  return typeof hit.value === "function" ? hit.value : hit.value.LegionGoS;
 }
 
 /** CSS that swaps the diagram, or an error string. */
-function buildCss(req: any): { css?: string; error?: string } {
-  const comp = findComponent(req);
+function buildCss(): { css?: string; error?: string } {
+  const comp = findComponent();
   if (!comp) return { error: "LegionGoS component not found" };
   let svg = "";
   try { svg = renderElement(comp({}), 0); } catch (e) { return { error: `render failed: ${e}` }; }
@@ -115,9 +122,12 @@ function removeFromDocument(doc: Document) {
   doc.getElementById(STYLE_ID)?.remove();
 }
 
+/** Steam's popup manager; @decky/ui types it, but not the members used here. */
+const popupManager = (): any => (window as any).g_PopupManager;
+
 function documents(): Document[] {
   const out: Document[] = [];
-  const pm = window.g_PopupManager;
+  const pm = popupManager();
   if (!pm?.m_mapPopups) return out;
   for (const v of pm.m_mapPopups.values()) {
     const doc = v?.m_popup?.document;
@@ -137,15 +147,15 @@ function applyWhenReady(popup: any, attempt = 0) {
 
 function hookPopups() {
   if (window.__allyCompanionArtHooked) return;
-  const pm = window.g_PopupManager;
+  const pm = popupManager();
   if (typeof pm?.AddPopupCreatedCallback !== "function") return;
   pm.AddPopupCreatedCallback((popup: any) => applyWhenReady(popup));
   window.__allyCompanionArtHooked = true;
 }
 
 /** Returns "ok" or the reason the stock picture stays. */
-export function applyControllerArt(req: any): string {
-  const built = buildCss(req);
+export function applyControllerArt(): string {
+  const built = buildCss();
   if (!built.css) return built.error ?? "unknown";
   window.__allyCompanionArtCss = built.css;
   hookPopups();

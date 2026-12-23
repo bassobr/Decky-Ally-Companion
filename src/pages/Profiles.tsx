@@ -2,7 +2,7 @@ import { ButtonItem, DialogBody, DialogControlsSection, DialogControlsSectionHea
 import { useEffect, useState } from "react";
 import { appName } from "../appWatcher";
 import { type Curve, CurveEditor } from "../components/CurveEditor";
-import { isActive } from "../components/ModuleRow";
+import { isActive, partBlockedBy, TakenField } from "../components/ModuleRow";
 import { useDebounced } from "../hooks/useDebounced";
 import { confirm } from "../steamRestart";
 import { mod, usePluginState } from "../store";
@@ -41,9 +41,11 @@ function Performance({ appId, entry, set }: { appId: string; entry: GameProfile;
   const boostSel = entry.cpuBoost ? (entry.cpuBoost.boost ? "on" : "off") : "default";
   const curve: Curve | null = entry.fan?.curve ?? fan?.details.curve ?? null;
   const floor = fan?.details.floorFromC ?? 85;
+  const perfBy = partBlockedBy(prof, "performance");
   return (
     <>
-      {profiles.length > 0 && (
+      {profiles.length > 0 && perfBy && <TakenField label="Performance profile" by={perfBy} />}
+      {profiles.length > 0 && !perfBy && (
         <DropdownItem label="Performance profile" rgOptions={[{ data: "default", label: "As set in Steam" },
           ...profiles.map((p) => ({ data: p, label: p }))]} selectedOption={perf}
           description={perf !== "default" && perf !== "performance" ? "Steam's TDP limit only works in the performance profile." : undefined}
@@ -110,7 +112,10 @@ function ThisGame({ appId }: { appId: string }) {
           )}
         </>
       )}
-      {vib && isActive(vib) && (
+      {vib && isActive(vib) && partBlockedBy(vib, "strength") && (
+        <TakenField label="Own vibration strength" by={partBlockedBy(vib, "strength")!} />
+      )}
+      {vib && isActive(vib) && !partBlockedBy(vib, "strength") && (
         <>
           <ToggleField label="Own vibration strength" checked={!!entry.vibration}
             description={!vib.enabled ? "Lower grip vibration is off on the Controller page." : undefined}

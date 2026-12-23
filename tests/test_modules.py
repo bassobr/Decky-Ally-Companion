@@ -146,21 +146,47 @@ def test_fan_fix_is_off_from_steamos_3_9_2(sysroot):
 
 # ------------------------------------------------------------------ gamepad layout
 
-def test_layout_dropin_repeats_other_preloads(tmp_path, monkeypatch):
+def test_layout_removes_the_old_shim_and_takes_over_from_ally_fix(tmp_path, monkeypatch):
+    """The fix is UI-only now: the 0.5.x shim files go on start, Ally Fix's drop-in when taking over."""
     monkeypatch.setattr(paths, "HOME", str(tmp_path))
-    unit = b"[Service]\nEnvironment=LD_PRELOAD=/usr/lib/libfoo.so\n"
-    assert gamepad_layout.preload_from(unit, []) == ["/usr/lib/libfoo.so"]
-    assert gamepad_layout.preload_from(b"Environment=\n", ["/x.so"]) == []
     d = tmp_path / ".config/systemd/user/steam-launcher.service.d"
     d.mkdir(parents=True)
-    (d / "10-other.conf").write_text('[Service]\nEnvironment="LD_PRELOAD=/opt/a.so /opt/b.so"\n')
-    (d / "zz-ally-fix-gamepad-layout.conf").write_text("Environment=LD_PRELOAD=/home/x/.local/lib/ally-fix/$LIB/liballycaps.so\n")
-    monkeypatch.setattr(gamepad_layout, "dropin_dirs", lambda: (str(d),))
-    monkeypatch.setattr("allycompanion.steam.UNIT_FILE", str(tmp_path / "missing.service"))
-    m = _module(gamepad_layout.GamepadLayout)
-    text = m.dropin_text()
-    assert f"Environment=LD_PRELOAD=/opt/a.so:/opt/b.so:{tmp_path}/.local/lib/ally-companion/$LIB/liballycaps.so" in text
-    assert "ALLYCAPS_MASK=0x60afff" in text
+    (d / "10-other.conf").write_text("[Service]\n")
+    (d / "zz-ally-companion-gamepad-layout.conf").write_text("Environment=LD_PRELOAD=...\n")
+    (d / gamepad_layout.LEGACY_DROPIN_NAME).write_text("Ally Fix's\n")
+    lib = tmp_path / ".local/lib/ally-companion"
+    for sub in ("lib", "lib32"):
+        (lib / sub).mkdir(parents=True)
+        (lib / sub / "liballycaps.so").write_bytes(b"\x7fELF")
+    (tmp_path / ".local/state").mkdir(parents=True)
+    (tmp_path / ".local/state/ally-companion-allycaps.log").write_text("pattern hits=0, NOT patching\n")
+    reloads = []
+
+    async def reload():
+        reloads.append(1)
+
+    monkeypatch.setattr("allycompanion.steam.daemon_reload", reload)
+    monkeypatch.setattr("allycompanion.device.supported", lambda: True)
+    m = _module(gamepad_layout.GamepadLayout)  # disabled: the old files go all the same
+    asyncio.run(m.start())
+    assert gamepad_layout.leftovers() == [] and not lib.exists() and reloads == [1]
+    assert (d / gamepad_layout.LEGACY_DROPIN_NAME).exists() and (d / "10-other.conf").exists()
+    asyncio.run(m.set_enabled(True))  # taking over: Ally Fix is gone, its drop-in goes too
+    assert not (d / gamepad_layout.LEGACY_DROPIN_NAME).exists() and reloads == [1, 1]
+
+
+def test_layout_state_follows_the_ui_report(monkeypatch):
+    monkeypatch.setattr("allycompanion.device.supported", lambda: True)
+    m = _module(gamepad_layout.GamepadLayout, {"enabled": True})
+    st = asyncio.run(m.status_async())
+    assert (st["state"], st["message"]) == ("not_applied", "Waiting for Steam's interface")
+    asyncio.run(m.report_ui({"ok": False, "stage": "metadata", "error": "button table not found"}))
+    assert asyncio.run(m.status_async())["message"] == "UI patch failed: button table not found"
+    asyncio.run(m.report_ui({"ok": True, "art": "ok"}))
+    assert asyncio.run(m.status_async())["state"] == "applied"
+    asyncio.run(m.report_ui({"ok": True, "art": "LegionGoS component not found"}))
+    st = asyncio.run(m.status_async())
+    assert st["state"] == "applied" and st["message"] == "controller picture not applied: LegionGoS component not found"
 
 
 # ------------------------------------------------------------------ vibration
@@ -543,7 +569,8 @@ def test_restore_keeps_runtime_state(monkeypatch):
     assert s["modules"]["profiles"]["perfBaseline"] == "balanced" and s["modules"]["profiles"]["apps"] == {"1": entry}
 
 
-def test_manual_limit_ends_full_charge(monkeypatch):
+def test_limit_set_in_steam_ends_full_charge(monkeypatch):
+    """The limit is Steam's setting: one set there while charging to 100 % once stays as it is."""
     m = _module(battery.Battery, {"fullOnce": 80})
     written = []
 
@@ -551,5 +578,7 @@ def test_manual_limit_ends_full_charge(monkeypatch):
         written.append(level)
 
     monkeypatch.setattr(m, "_write_limit", write)
-    asyncio.run(m.set_charge_limit(70))
-    assert written == [70] and m.cfg["fullOnce"] is None
+    monkeypatch.setattr(m, "_read_limit", lambda: 70)
+    asyncio.run(m._full_loop())
+    assert written == [] and m.cfg["fullOnce"] is None
+    assert "set_charge_limit" not in m.actions()

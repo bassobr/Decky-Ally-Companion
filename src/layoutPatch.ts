@@ -1,13 +1,19 @@
 /**
- * UI half of the gamepad layout module (ported from Ally Fix, https://github.com/lonsdaleite/Ally-Fix, MIT): take the lower rear pair (L5/R5) out of Steam Input.
+ * The gamepad layout fix (ported from Ally Fix, https://github.com/lonsdaleite/Ally-Fix, MIT): take the
+ * trackpads, the touch-sensitive sticks and the lower rear pair (L5/R5) out of Steam Input's screens.
  *
- * The native shim clears the TRACKPAD and CAPJOYSTICK capability bits; it cannot express
- * "upper rear pair only", because Steam models the upper pair as an extension of the lower
- * one (its caps_filter is GRIPS|UPPERGRIPS) and gates the whole rear-button section on the
- * lower-left entry. So the metadata table is edited instead, anchored on the entries'
+ * Steam's UI decides what to show from the capability bits of the controller objects in its
+ * controller store. TRACKPAD and CAPJOYSTICK are simply cleared there (up to 0.5.x a native shim
+ * did that in the 32-bit steamclient.so; the 64-bit client has the mask in code). Clearing GRIPS
+ * alone cannot express "upper rear pair only", because Steam models the upper pair as an extension
+ * of the lower one (its caps_filter is GRIPS|UPPERGRIPS) and gates the whole rear-button section on
+ * the lower-left entry. So the metadata table is edited first, anchored on the entries'
  * string ids (the same ids configs use), never on offsets in the bundle:
  *   - both *_Upper entries and LeftGrip get caps_filter = UPPERGRIPS (LeftGrip keeps the
  *     section gate open), LeftGrip gets source_filter = -1 (hidden in every source),
+ *   - LeftGrip and RightGrip get dupe = true: the layout editor lists every input that has a
+ *     binding whatever the capabilities say (a desktop layout binds L5/R5), except "dupe" ones,
+ *     and Steam reads the flag nowhere else but in the bound-inputs list of the summary,
  *   - then the GRIPS bit is cleared on the controller objects, which drops RightGrip by
  *     Steam's own rule and removes the pair from the diagram and the binding pickers.
  * The bit lives on objects Steam rebuilds on native events (game launch…), so the clamp is
@@ -15,12 +21,18 @@
  *
  * Order matters: the table edits are all-or-nothing and self-checked first; the bit is
  * only clamped once they hold. Any failure leaves the client stock (four rear buttons).
+ *
+ * The self-check mirrors Steam's two row predicates (checked in the ES module client of December
+ * 2026): visibility tests caps_filter (plus controller_filter/controller_exclude, which only name
+ * Joy-Cons here), the source list tests source_filter; the rear-button section is shown while the
+ * LeftGrip entry (55) passes the visibility test. Table and store are module-level variables in that
+ * client, found by their shape through @decky/ui (steamModules.ts).
  */
 import { moduleAction } from "./backend";
 import { applyControllerArt, revertControllerArt } from "./controllerArt";
 import { store } from "./store";
 import type { UiPatchResult } from "./types";
-import { findExport, webpackRequire } from "./webpack";
+import { findSteamValue, moduleSystemReady } from "./steamModules";
 
 const reportGamepadLayoutUi = (result: UiPatchResult | null) => moduleAction("gamepad_layout", "report_ui", { result });
 
@@ -30,15 +42,18 @@ const reportGamepadLayoutUi = (result: UiPatchResult | null) => moduleAction("ga
 // grips) never carries either id.
 const PIDS = [0x12fd, 0x12f0];
 const GRIPS = 1n << 10n;
+const TRACKPAD = 1n << 12n;
 const UPPERGRIPS = 1n << 22n;
+const CAPJOYSTICK = 1n << 24n;
+const HIDDEN = GRIPS | TRACKPAD | CAPJOYSTICK; // cleared on the Ally's controller objects
 const STOCK_CAPS = 0x160bfffn;
 const HIDE_IN_ALL_SOURCES = -1;
 const IDS = ["LeftGrip", "RightGrip", "LeftGrip_Upper", "RightGrip_Upper"] as const;
 const GETTERS = ["GetController", "GetControllers", "GetControllersSorted", "GetUnboundControllers"];
 
 type GripId = (typeof IDS)[number];
-type Entry = { id: string; caps_filter: number | bigint; source_filter?: number };
-type Saved = { caps_filter: number | bigint; source_filter: number | null };
+type Entry = { id: string; caps_filter: number | bigint; source_filter?: number; dupe?: boolean };
+type Saved = { caps_filter: number | bigint; source_filter: number | null; dupe: boolean | null };
 
 interface Patched {
   byId: Record<GripId, Entry>;
@@ -46,6 +61,7 @@ interface Patched {
   store: any;
   wrapped: Record<string, (...args: any[]) => any>;
   own: Record<string, PropertyDescriptor | undefined>; // a getter's own property before the wrap, if it had one
+  cleared?: WeakMap<object, bigint>; // per controller object, the bits this patch took away (missing up to 0.5.x)
   result: UiPatchResult;
 }
 
@@ -54,6 +70,14 @@ declare global {
     __allyCompanionLayout?: Patched;
   }
 }
+
+/** Cheap first test for the button table ({0: {id: "None"}, 1: {id: "Dpad_N"}, ...}): it runs on every
+ * export and module-level variable of Steam's UI. */
+const looksLikeButtonTable = (t: any) => !!t && typeof t === "object" && !Array.isArray(t) && t[0]?.id === "None";
+
+/** The controller store: lists of connected and unbound controllers and their getters. */
+const isControllerStore = (v: any) => !!v && typeof v === "object" && !Array.isArray(v)
+  && "m_unboundControllerList" in v && v.m_controllerList !== undefined && typeof v.GetControllers === "function";
 
 function gripEntries(table: any): Partial<Record<GripId, Entry>> {
   const byId: Partial<Record<GripId, Entry>> = {};
@@ -76,27 +100,37 @@ function restore(byId: Record<GripId, Entry>, orig: Record<GripId, Saved>) {
     byId[id].caps_filter = orig[id].caps_filter;
     if (orig[id].source_filter === null) delete byId[id].source_filter;
     else byId[id].source_filter = orig[id].source_filter;
+    if (orig[id].dupe === null || orig[id].dupe === undefined) delete byId[id].dupe; // 0.5.x saved no dupe
+    else byId[id].dupe = orig[id].dupe!;
   }
 }
 
 const isAlly = (c: any) => c && PIDS.includes(c.unProductID) && typeof c.unCapabilities === "bigint";
-function clampOne(c: any) {
-  if (isAlly(c) && c.unCapabilities & GRIPS) c.unCapabilities &= ~GRIPS;
-}
-function clampList(l: any) {
-  if (Array.isArray(l)) for (const c of l) clampOne(c);
+
+/** Clears HIDDEN on the Ally's controller objects, remembering per object what it took away. Steam
+ * replaces the objects on native events (game launch, re-enumeration); new ones come in stock. */
+function clamper(cleared: WeakMap<object, bigint>) {
+  const one = (c: any) => {
+    if (!isAlly(c)) return;
+    const bits = c.unCapabilities & HIDDEN;
+    if (!bits) return;
+    cleared.set(c, (cleared.get(c) ?? 0n) | bits);
+    c.unCapabilities &= ~HIDDEN;
+  };
+  return { one, list: (l: any) => { if (Array.isArray(l)) for (const c of l) one(c); } };
 }
 
 const fail = (stage: string, error: string): UiPatchResult => ({ ok: false, stage, error });
 
 export function applyLayoutPatch(): UiPatchResult {
-  if (window.__allyCompanionLayout) return window.__allyCompanionLayout.result;
-  const r = webpackRequire();
-  if (!r?.m) return fail("webpack", "module registry not reachable");
+  const prev = window.__allyCompanionLayout;
+  if (prev && !prev.cleared) revertLayoutPatch(); // left by 0.5.x in this Steam session (an in-app update)
+  else if (prev) return prev.result;
+  if (!moduleSystemReady()) return fail("modules", "Steam's modules not reachable (needs Decky Loader 4)");
 
   // ---- stage 1: metadata table, all-or-nothing ---------------------------------
-  const found = findExport(r, "source_filter", (t) => {
-    if (typeof t !== "object") return false;
+  const found = findSteamValue((t) => {
+    if (!looksLikeButtonTable(t)) return false;
     const g = gripEntries(t);
     return IDS.every((id) => g[id]);
   });
@@ -104,29 +138,34 @@ export function applyLayoutPatch(): UiPatchResult {
   const byId = gripEntries(found.value) as Record<GripId, Entry>;
   if (IDS.filter((id) => passes(byId[id], STOCK_CAPS)).length !== 4) return fail("metadata", "stock filters look different");
   const orig = {} as Record<GripId, Saved>;
-  for (const id of IDS) orig[id] = { caps_filter: byId[id].caps_filter, source_filter: byId[id].source_filter ?? null };
+  for (const id of IDS) {
+    orig[id] = { caps_filter: byId[id].caps_filter, source_filter: byId[id].source_filter ?? null, dupe: byId[id].dupe ?? null };
+  }
 
   byId.LeftGrip_Upper.caps_filter = UPPERGRIPS;
   byId.RightGrip_Upper.caps_filter = UPPERGRIPS;
   byId.LeftGrip.caps_filter = UPPERGRIPS; // keeps the section gate true…
   byId.LeftGrip.source_filter = HIDE_IN_ALL_SOURCES; // …without showing its row
+  byId.LeftGrip.dupe = true; // not listed in the editor even when a layout binds it
+  byId.RightGrip.dupe = true;
 
-  // Self-check: with the bit clamped exactly the upper pair must survive the filters.
+  // Self-check: with the bits clamped exactly the upper pair must survive the filters.
   // Anything else means Steam's predicates changed under us — put the table back.
-  const visible = IDS.filter((id) => passes(byId[id], STOCK_CAPS & ~GRIPS));
+  const visible = IDS.filter((id) => passes(byId[id], STOCK_CAPS & ~HIDDEN));
   if (visible.length !== 2 || !visible.every((id) => id.endsWith("_Upper"))) {
     restore(byId, orig);
     return fail("selfcheck", `rows after patch: ${visible.join(",") || "none"}`);
   }
 
-  // ---- stage 2: clamp the bit, only now -------------------------------------------
-  const storeHit = findExport(r, "m_unboundControllerList",
-    (v) => typeof v === "object" && typeof v.GetControllers === "function" && v.m_controllerList !== undefined);
+  // ---- stage 2: clamp the bits, only now -----------------------------------------
+  const storeHit = findSteamValue(isControllerStore);
   if (!storeHit) {
     restore(byId, orig);
     return fail("clamp", "controller store not found");
   }
   const cstore = storeHit.value;
+  const cleared = new WeakMap<object, bigint>();
+  const clamp = clamper(cleared);
   const wrapped: Record<string, (...args: any[]) => any> = {};
   const own: Record<string, PropertyDescriptor | undefined> = {};
   for (const name of GETTERS) {
@@ -135,23 +174,23 @@ export function applyLayoutPatch(): UiPatchResult {
     own[name] = Object.getOwnPropertyDescriptor(cstore, name);
     const fn = function (this: any, ...args: any[]) {
       const res = orig.apply(this, args);
-      clampList(this?.m_controllerList);
-      if (Array.isArray(res)) clampList(res);
-      else clampOne(res);
+      clamp.list(this?.m_controllerList);
+      if (Array.isArray(res)) clamp.list(res);
+      else clamp.one(res);
       return res;
     };
     Object.defineProperty(cstore, name, { value: fn, writable: true, configurable: true, enumerable: false });
     wrapped[name] = fn;
   }
-  clampList(cstore.m_controllerList);
-  clampList(cstore.m_unboundControllerList);
+  clamp.list(cstore.m_controllerList);
+  clamp.list(cstore.m_unboundControllerList);
 
   const caps = (cstore.m_controllerList ?? []).filter(isAlly).map((c: any) => "0x" + c.unCapabilities.toString(16));
   // The picture rides along: its failure only shows in the details, never fails the fix.
   let art = "skipped";
-  try { art = applyControllerArt(r); } catch (e) { art = `failed: ${e}`; }
+  try { art = applyControllerArt(); } catch (e) { art = `failed: ${e}`; }
   const result: UiPatchResult = { ok: true, module: found.moduleId, wrapped: Object.keys(wrapped), caps, art };
-  window.__allyCompanionLayout = { byId, orig, store: cstore, wrapped, own, result };
+  window.__allyCompanionLayout = { byId, orig, store: cstore, wrapped, own, cleared, result };
   return result;
 }
 
@@ -167,7 +206,13 @@ export function revertLayoutPatch(): boolean {
     else delete p.store[name]; // it lives on the prototype: deleting ours uncovers it
   }
   for (const l of [p.store.m_controllerList, p.store.m_unboundControllerList]) {
-    if (Array.isArray(l)) for (const c of l) if (isAlly(c) && !(c.unCapabilities & GRIPS)) c.unCapabilities |= GRIPS;
+    if (!Array.isArray(l)) continue;
+    for (const c of l) {
+      if (!isAlly(c)) continue;
+      // 0.5.x cleared GRIPS alone and kept no record
+      const bits = p.cleared ? p.cleared.get(c) : (c.unCapabilities & GRIPS ? 0n : GRIPS);
+      if (bits) c.unCapabilities |= bits;
+    }
   }
   delete window.__allyCompanionLayout;
   return true;
@@ -191,10 +236,7 @@ export async function syncLayoutPatch(): Promise<void> {
       again = false;
       const st = store.get()?.modules.gamepad_layout;
       if (!st) continue;
-      // Only on top of a native half that is in place: with the drop-in missing, hiding
-      // L5/R5 alone would leave the trackpads and the four-button diagram out of step.
-      const native = st.details.nativeReady === true;
-      const want = st.enabled && st.supported && st.state !== "blocked" && native;
+      const want = st.enabled && st.supported && st.state !== "blocked";
       const have = !!window.__allyCompanionLayout;
       if (want !== lastWant) {
         lastWant = want;

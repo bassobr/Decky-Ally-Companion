@@ -1,12 +1,17 @@
 """Battery and firmware power settings.
 
-The charge limit goes through steamos-manager (BatteryChargeLimit1 on the session bus), the same
-interface Steam's own setting uses, so both always agree. asus-armoury adds the MCU power saving
+The charge limit is Steam's own setting (Settings > Power), which goes through steamos-manager
+(BatteryChargeLimit1 on the session bus); this module shows it and adds "charge to 100 % once" on top
+through the same interface, so both always agree. asus-armoury adds the MCU power saving
 switch (with it on, the controller MCU loses its settings in sleep, which the vibration and
 lighting modules re-send) and the POST boot sound.
 
 "Charge to 100 % once" lifts the limit until the battery reports full, then puts it back. The
 health history keeps one sample per day (full and design energy), read from sysfs once an hour.
+
+Other plugins may drive the charge limit (CHARGE_LIMIT) or the MCU power saving (MCU_POWERSAVE);
+then those controls are refused and a running "charge to 100 % once" ends without writing: the
+other plugin sets the limit it wants. The health history and the boot sound stay here.
 """
 from __future__ import annotations
 
@@ -30,6 +35,8 @@ HISTORY_MAX = 400
 FULL_ONCE_POLL_S = 120
 MIN_LIMIT = 10  # sanity bound for stored values
 DEFAULT_MIN_LIMIT = 50  # when steamos-manager suggests none
+CHARGE_LIMIT = "charge_limit"  # parts another plugin may drive (conflicts.py)
+MCU_POWERSAVE = "mcu_powersave"
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
@@ -107,7 +114,7 @@ class Battery(Module):
         cfg["history"] = clean_history(cfg.get("history"))
 
     def actions(self):
-        return {"set_charge_limit": self.set_charge_limit, "set_mcu_powersave": self.set_mcu_powersave,
+        return {"set_mcu_powersave": self.set_mcu_powersave,
                 "set_boot_sound": self.set_boot_sound, "charge_full_once": self.charge_full_once,
                 "cancel_full_once": self.cancel_full_once}
 
@@ -118,14 +125,11 @@ class Battery(Module):
 
     def details(self) -> Dict[str, Any]:
         limit = dbus.try_get_property(STEAMOS_MANAGER_BUS, STEAMOS_MANAGER_PATH, CHARGE_IFACE, "MaxChargeLevel", user_bus=True)
-        minimum = dbus.try_get_property(STEAMOS_MANAGER_BUS, STEAMOS_MANAGER_PATH, CHARGE_IFACE,
-                                        "SuggestedMinimumLimit", user_bus=True)
         mcu, sound = armoury("mcu_powersave"), armoury("boot_sound")
         return {
             **battery_info(),
             "chargeLimit": limit if isinstance(limit, int) and limit > 0 else None,
             "chargeLimitSupported": limit is not None,
-            "chargeLimitMin": minimum if isinstance(minimum, int) else 50,
             "mcuPowersave": None if mcu is None else mcu == "1",
             "bootSound": None if sound is None else sound == "1",
             "pendingReboot": armoury("pending_reboot") == "1",
@@ -136,11 +140,25 @@ class Battery(Module):
     async def start(self) -> None:
         self._history_task = asyncio.get_running_loop().create_task(self._history_loop())
         if self.cfg.get("fullOnce") is not None:
-            self._watch_full()
+            if self.blocked_by(CHARGE_LIMIT):
+                self._drop_full_once()
+            else:
+                self._watch_full()
 
     async def stop(self) -> None:
         await cancel_task(self._history_task)
         await cancel_task(self._full_task)
+
+    async def on_conflicts_changed(self) -> None:
+        if self.cfg.get("fullOnce") is not None and self.blocked_by(CHARGE_LIMIT):
+            await cancel_task(self._full_task)
+            self._drop_full_once()
+
+    def _drop_full_once(self) -> None:
+        """Another plugin drives the limit now: forget the one to put back instead of writing it."""
+        logger.info("[battery] %s drives the charge limit: not putting %s %% back",
+                    self.blocked_by(CHARGE_LIMIT), self.cfg.get("fullOnce"))
+        self.update_cfg({"fullOnce": None})
 
     async def _history_loop(self) -> None:
         while True:
@@ -156,6 +174,7 @@ class Battery(Module):
         return v if isinstance(v, int) else None
 
     async def charge_full_once(self) -> None:
+        self.check_feature(CHARGE_LIMIT)
         if self.cfg.get("fullOnce") is not None:
             return
         limit = await asyncio.to_thread(self._read_limit)
@@ -167,6 +186,7 @@ class Battery(Module):
         self._watch_full()
 
     async def cancel_full_once(self) -> None:
+        self.check_feature(CHARGE_LIMIT)
         prev = self.cfg.get("fullOnce")
         await cancel_task(self._full_task)
         if prev is not None:
@@ -179,13 +199,17 @@ class Battery(Module):
 
     async def _full_loop(self) -> None:
         while self.cfg.get("fullOnce") is not None:
+            if self.blocked_by(CHARGE_LIMIT):
+                self._drop_full_once()
+                await self.notify()
+                return
             if (await asyncio.to_thread(self._read_limit) or -1) > 0:
                 # someone set a limit meanwhile (Steam's own setting): theirs stays
                 self.update_cfg({"fullOnce": None})
                 await self.notify()
                 return
             info = await asyncio.to_thread(battery_info)
-            if info.get("status") == "Full" or (info.get("capacity") or 0) >= 100:
+            if (info.get("status") == "Full" or (info.get("capacity") or 0) >= 100) and not self.blocked_by(CHARGE_LIMIT):
                 prev = int(self.cfg["fullOnce"])
                 await self._write_limit(prev)
                 self.update_cfg({"fullOnce": None})
@@ -193,13 +217,6 @@ class Battery(Module):
                 await self.notify()
                 return
             await asyncio.sleep(FULL_ONCE_POLL_S)
-
-    async def set_charge_limit(self, level: Optional[int] = None) -> None:
-        """The slider: a limit chosen by hand ends a running "charge to 100 % once"."""
-        if self.cfg.get("fullOnce") is not None:
-            await cancel_task(self._full_task)
-            self.update_cfg({"fullOnce": None})
-        await self._write_limit(level)
 
     @staticmethod
     def _min_limit() -> int:
@@ -218,6 +235,7 @@ class Battery(Module):
         logger.info("[battery] charge limit %s", "off" if value < 0 else f"{value}%")
 
     async def set_mcu_powersave(self, on: bool) -> None:
+        self.check_feature(MCU_POWERSAVE)
         set_armoury("mcu_powersave", "1" if on else "0")
         logger.info("[battery] MCU power saving %s", "on" if on else "off")
 

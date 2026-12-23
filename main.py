@@ -86,7 +86,7 @@ class Plugin:
     async def get_state(self) -> Dict[str, Any]:
         info = await asyncio.to_thread(device.info)
         stack = await asyncio.to_thread(device.stack)
-        self.registry.set_blocked(await asyncio.to_thread(conflicts.blocked))
+        await self.registry.sync_conflicts()
         return {
             "version": decky.DECKY_PLUGIN_VERSION,
             "device": info,
@@ -101,9 +101,7 @@ class Plugin:
     # by the module like a value from settings.json.
     async def _module_result(self, mid: str, error: str = "", result: Any = None) -> Dict[str, Any]:
         m = self.registry.get(mid)
-        st = await m.status_async()
-        if mid in self.registry.blocked:
-            st.update({"state": "blocked", "blockedBy": self.registry.blocked[mid]})
+        st = await m.status_async()  # with what other plugins drive of it
         await decky.emit("module_status", st)
         err = error or m.last_error
         return {"ok": not err, "error": err, "result": result, "status": st}

@@ -93,6 +93,16 @@ audio setup from scratch (ASUS download, venv, 15 presets) finishes in about 30 
 
 ## Open
 
+- **Decky Loader 4 and the ES module, 64-bit Steam client** (0.6.0): `@decky/ui` 5 and
+  `@decky/api` 1.2 (the versions Decky 4 ships), Steam lookups through `steamModules.ts` instead of
+  the webpack registry, Steam's own charge limit instead of the plugin's slider, the gamepad layout
+  fix UI-only (the 0.5.x shim found nothing in the 64-bit client). Checked on the RC73XA (SteamOS
+  3.9.10, client 1797911173, Decky 4.0.0, 2026-12-23): every page, the settings entry, the Quick
+  Access panel, the conflict states with Ally DSP and HueSync installed, the Steam lookups, the
+  layout UI patch and controller picture in the layout view, their revert. Still open there: the
+  UI-only layout fix as deployed (trackpads gone in the layout view, editor pickers), the in-app
+  update to a release built from this.
+
 - **0.5.0 on the devices**: checked on the RC73XA (SteamOS 3.9.2 beta, 2026-10-07): install through
   Decky with a local zip, all module states unchanged, jack switch found (`event13`; backend CPU
   1.67 % -> 0.09 % of a core), rebuilt shim patching the real steamclient.so, floored game fan curve

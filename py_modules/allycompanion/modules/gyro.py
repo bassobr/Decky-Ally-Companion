@@ -327,6 +327,19 @@ class Gyro(Module):
         if state == "foreign":
             raise RuntimeError(f"{override} is not managed by this plugin; not removing it")
 
+    async def release(self, by: str) -> None:
+        """Another plugin drives the gyro: remove this plugin's override (only one it wrote itself;
+        Ally Fix and ORIGAMI use the same path) and its steam_dev.cfg line. InputPlumber is not
+        restarted, which would reset the controller the other plugin set up; the change takes
+        effect at its next start."""
+        async with self._lock:
+            text = read_text(override_path())
+            if text is None or MARKER not in text:
+                return  # absent, or the other plugin's own file: theirs stays
+            os.remove(override_path())
+            self._set_convar(False)
+            logger.info("[gyro] %s drives the gyro: own override removed (active after the next InputPlumber start)", by)
+
     def _set_convar(self, present: bool) -> None:
         path = steam_cfg()
         text = read_steam_cfg()

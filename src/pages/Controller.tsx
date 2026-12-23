@@ -3,7 +3,7 @@ import { toaster } from "@decky/api";
 import { useEffect, useState } from "react";
 import { appName } from "../appWatcher";
 import { repairController } from "../backend";
-import { InfoField, isActive, ModuleToggle } from "../components/ModuleRow";
+import { InfoField, isActive, ModuleToggle, partBlockedBy, TakenField } from "../components/ModuleRow";
 import { useDebounced } from "../hooks/useDebounced";
 import { restartSteam, withSteamRestart } from "../steamRestart";
 import { mod, useModule } from "../store";
@@ -25,16 +25,21 @@ function Vibration({ m }: { m: ModuleStatus<VibrationDetails> }) {
   const sendLeft = useDebounced((v: number) => void mod.options("vibration", { left: v }));
   const sendRight = useDebounced((v: number) => void mod.options("vibration", { right: v }));
   const usable = isActive(m);
+  const strengthBy = partBlockedBy(m, "strength");
+  const triggersBy = partBlockedBy(m, "triggers");
+  const strength = usable && !strengthBy;
   return (
     <DialogControlsSection>
       <DialogControlsSectionHeader>Vibration</DialogControlsSectionHeader>
-      <ModuleToggle m={m} label="Lower grip vibration" description="The factory setting is 100 %, which most games overdo."
-        onChange={(on) => void mod.enable("vibration", on)} />
-      {m.enabled && usable && d.override && (
+      {usable && strengthBy ? <TakenField label="Lower grip vibration" by={strengthBy} /> : (
+        <ModuleToggle m={m} label="Lower grip vibration" description="The factory setting is 100 %, which most games overdo."
+          onChange={(on) => void mod.enable("vibration", on)} />
+      )}
+      {m.enabled && strength && d.override && (
         <Field focusable label={`${game ? appName(game) : "The running game"} has its own strength (${d.override[0]} %)`}
           description="Change it under Game profiles. The sliders below set the strength for everything else." />
       )}
-      {m.enabled && usable && (
+      {m.enabled && strength && (
         <>
           <ToggleField label="Same strength for both grips" checked={!!d.linked}
             onChange={(on) => void mod.options("vibration", { linked: on })} />
@@ -56,7 +61,8 @@ function Vibration({ m }: { m: ModuleStatus<VibrationDetails> }) {
           description="Armoury Crate's Xbox-recommended waveform. Rumble from games is capped to the controller's range while it is on."
           onChange={(on) => void mod.action("vibration", "set_enhanced", { on })} />
       )}
-      {usable && d.mirrorSupported && (
+      {usable && d.mirrorSupported && triggersBy && <TakenField label="Rumble on the triggers" by={triggersBy} />}
+      {usable && d.mirrorSupported && !triggersBy && (
         <ToggleField label="Rumble on the triggers" checked={!!d.mirrorTriggers}
           description={d.ffError || "Copies grip rumble onto the impulse triggers, which SteamOS never drives otherwise."}
           onChange={(on) => void mod.action("vibration", "set_mirror", { on })} />
@@ -103,21 +109,12 @@ function Gyro({ m }: { m: ModuleStatus<GyroDetails> }) {
 }
 
 function Layout({ m }: { m: ModuleStatus<GamepadLayoutDetails> }) {
-  const d = m.details;
-  const toggle = async (on: boolean) => {
-    if (on !== !!d.shimActive) {
-      await withSteamRestart("Steam builds the controller layout only when it starts. Apply and restart Steam now?",
-        () => mod.enable("gamepad_layout", on));
-    } else {
-      await mod.enable("gamepad_layout", on);
-    }
-  };
   return (
     <DialogControlsSection>
       <DialogControlsSectionHeader>Steam Input layout</DialogControlsSectionHeader>
       <ModuleToggle m={m} label="Hide inputs the Ally does not have"
         description="Trackpads, touch-sensitive sticks and the lower pair of rear buttons disappear from Steam's controller settings."
-        onChange={(on) => void toggle(on)} />
+        onChange={(on) => void mod.enable("gamepad_layout", on)} />
     </DialogControlsSection>
   );
 }

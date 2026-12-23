@@ -6,6 +6,10 @@ performance profile is set through steamos-manager: Steam keeps a single global 
 so the one active at game start is restored when the game ends. Per-game speaker presets stay
 with the audio module (its perApp list), which the UI shows next to these. Every part is checked
 like the module's own setting when it is stored, whether it comes from the UI or a file.
+
+A part whose target another plugin drives (conflicts.py) is neither stored nor pushed; for the
+performance profile that is PERFORMANCE, and a game's profile then ends without restoring the one
+from its start (the other plugin sets the profile it wants).
 """
 from __future__ import annotations
 
@@ -13,7 +17,7 @@ import asyncio
 import re
 from typing import Any, Dict, Optional
 
-from .. import dbus
+from .. import conflicts, dbus
 from ..constants import STEAMOS_MANAGER_BUS, STEAMOS_MANAGER_PATH
 from ..log import logger
 from ..module import Module
@@ -24,6 +28,10 @@ from .vibration import clamp
 # part name -> module that takes it as an override
 OVERRIDES = {"lighting": "lighting", "vibration": "vibration", "cpuBoost": "cpu_boost", "fan": "fan"}
 PARTS = (*OVERRIDES, "performance")
+PERFORMANCE = "performance"  # the part another plugin may drive (conflicts.py)
+# part -> (module, part of it) another plugin may drive instead
+TARGETS = {"lighting": ("lighting", None), "vibration": ("vibration", "strength"), "cpuBoost": ("cpu_boost", None),
+           "fan": ("fan", None), "performance": ("profiles", PERFORMANCE)}
 PERF_IFACE = f"{STEAMOS_MANAGER_BUS}.PerformanceProfile1"
 APP_ID = re.compile(r"^\d{1,20}$")
 PERF_PROFILE = re.compile(r"^[a-z0-9_-]{1,32}$")
@@ -103,10 +111,21 @@ class Profiles(Module):
         return {"apps": self.apps(), "runningApp": self.running_app, "performanceProfiles": self._perf_profiles,
                 "performanceProfile": get_perf_profile()}
 
+    def part_blocked_by(self, part: str) -> Optional[str]:
+        """The plugin that drives what a part of a game profile would change."""
+        if not self.ctx:
+            return None
+        self.ctx.check_conflicts()
+        mid, feature = TARGETS[part]
+        return conflicts.blocked_by(self.ctx.blocked, mid, feature)
+
     async def start(self) -> None:
         # a game's profile may still be active from before a restart of the plugin
         if self.cfg.get("perfBaseline"):
             await self._performance(None)
+
+    async def on_conflicts_changed(self) -> None:
+        await self._push(self.apps().get(self.running_app) if self.running_app else None)
 
     async def on_app_changed(self, app_id: Optional[str]) -> None:
         self.running_app = app_id
@@ -114,12 +133,13 @@ class Profiles(Module):
 
     async def _push(self, entry: Optional[Dict[str, Any]]) -> None:
         mods = self.ctx.modules if self.ctx else {}
-        blocked = self.ctx.blocked if self.ctx else {}
         for part, mid in OVERRIDES.items():
             m = mods.get(mid)
-            if m is None or mid in blocked or not m.supported()[0]:
+            if m is None or not m.supported()[0]:
                 continue
-            values = (entry or {}).get(part)
+            # a part another plugin drives is cleared, so nothing stale comes back when it is gone;
+            # the module writes nothing while that plugin is there
+            values = None if self.part_blocked_by(part) else (entry or {}).get(part)
             try:
                 await m.set_override(values if values else None)  # type: ignore[attr-defined]
                 await m.notify()  # the pages show the values in force; a profile edit changes them too
@@ -134,6 +154,12 @@ class Profiles(Module):
         """Set the game's platform profile, remembering the one to go back to."""
         wanted = (values or {}).get("profile")
         baseline = self.cfg.get("perfBaseline")
+        by = self.part_blocked_by(PERFORMANCE)
+        if by:
+            if baseline:
+                self.update_cfg({"perfBaseline": None})
+                logger.info("[profiles] %s drives the performance profile: not restoring %s", by, baseline)
+            return
         if wanted:
             current = await asyncio.to_thread(get_perf_profile)
             if baseline is None:
@@ -158,6 +184,9 @@ class Profiles(Module):
         if name:
             entry["name"] = str(name)[:80]
         if values:
+            by = self.part_blocked_by(part)
+            if by:
+                raise RuntimeError(f"{by} is installed and drives this; uninstall it in Decky first")
             clean = clean_part(part, values)
             if clean is None:
                 raise ValueError(f"invalid {part} settings")

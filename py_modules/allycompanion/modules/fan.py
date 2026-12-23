@@ -163,6 +163,8 @@ class Fan(Module):
         if new == self._override:
             return
         self._override = new
+        if self.blocked_by():
+            return
         if self.active:
             self._start_watchdog()
             async with self._lock:
@@ -314,6 +316,8 @@ class Fan(Module):
         return state, message
 
     async def apply(self) -> None:
+        if self.blocked_by():
+            return
         self._start_watchdog()
         async with self._lock:
             done = self._pin("apply")
@@ -322,6 +326,8 @@ class Fan(Module):
 
     async def revert(self) -> None:
         self._stop_watchdog()
+        if self.blocked_by():
+            return
         async with self._lock:
             self._write_enable(3)  # firmware auto, with the factory curve back in the custom registers
         self._last_event = "unpinned"
@@ -352,12 +358,13 @@ class Fan(Module):
             return
         await asyncio.sleep(RESUME_SETTLE_S)
         async with self._lock:
-            if not self.active:  # switched off, or the game's curve ended, while the EC settled
+            # switched off, the game's curve ended or another plugin came while the EC settled
+            if not self.active or self.blocked_by():
                 return
             done = self._pin("resume", force_write=True)
         await asyncio.sleep(RESUME_SETTLE_S)
         async with self._lock:
-            if self.active and self._failsafe_tripped():
+            if self.active and not self.blocked_by() and self._failsafe_tripped():
                 done = self._pin("resume-failsafe", force_write=True)
                 logger.warning("[fan] fans still in failsafe after resume, re-pinned")
         self._last_event = f"resume: {done}"
@@ -396,7 +403,7 @@ class Fan(Module):
     async def _watchdog(self) -> None:
         while True:
             await asyncio.sleep(WATCHDOG_PERIOD_S)
-            if not self.active:
+            if not self.active or self.blocked_by():
                 return
             try:
                 async with self._lock:
