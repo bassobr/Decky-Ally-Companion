@@ -2,3 +2,7 @@ peerDependencyRules:
   ignoreMissing:
     - react
     - react-dom
+# cross-spawn < 7.1.1 has Windows command injections (GHSA alerts); it only reaches us through
+# @decky/rollup's commonjs plugin (glob -> foreground-child), which still asks for ^7.0.0.
+overrides:
+  cross-spawn: ^7.1.1
