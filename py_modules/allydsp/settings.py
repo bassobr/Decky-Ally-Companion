@@ -149,9 +149,12 @@ def extras_signature(extras: Dict[str, Any]) -> str:
     return hashlib.sha1(json.dumps(sig, sort_keys=True).encode()).hexdigest()[:12]
 
 
-def presets_stale(s: Dict[str, Any]) -> bool:
-    """The presets were converted with other extras (changed since, or a conversion did not finish)."""
-    return extras_signature(s["extras"]) != s["setup"].get("extrasSignature")
+def presets_stale(s: Dict[str, Any], converter: Optional[str] = None) -> bool:
+    """The presets were converted with other extras (changed since, or a conversion did not finish), or
+    by another converter than `converter` (the plugin brought a new one: its presets sound different)."""
+    if extras_signature(s["extras"]) != s["setup"].get("extrasSignature"):
+        return True
+    return bool(converter) and s["setup"].get("converterVersion") != converter
 
 
 def resolve(s: Dict[str, Any], app_id: Optional[str]) -> Dict[str, Any]:

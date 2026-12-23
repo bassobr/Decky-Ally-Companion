@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.1 (2026-12-23)
+
+- Speaker DSP: the converter (speaker-tuning-to-easyeffects) is updated to v2026.11.1 (f37f847),
+  as in Ally DSP 0.1.11. The plugin passes the flags it needs now: `--pipewire-confd-dir` for its
+  folder and `--speaker-port-hook off`, because the converter otherwise wants to install a
+  WirePlumber hook for headphones and refuses the plugin's folder (the plugin handles headphones
+  itself); and `--enable dialog` for the Dialog enhancer setting, because the converter now ships
+  the dialog enhancer bypassed. The setting stays on by default and works as before (a dialog stage
+  in the Dynamic, Movie and Voice presets; the tuning has none for Game and Music).
+- The presets change slightly: 20 ms regulator attack, the tuning's left/right level difference
+  kept in the FIR, loud bass held at the final limiter instead of distorting.
+- Presets made by another converter count as out of date: after this update the plugin converts
+  them again by itself on the first start (in the background, about 10 s), instead of keeping the
+  old ones until a sound option changes or the setup runs again.
+- Build: `@types/webpack` removed (unused since 0.6.0) and `cross-spawn` pinned to 7.1.x, which
+  clears eight of the security alerts on build tools; rollup 5.1.0 and newer GitHub Actions.
+
 ## 0.6.0 (2026-12-23)
 
 Decky Loader 4 and Steam's December 2026 client:

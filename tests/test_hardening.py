@@ -881,12 +881,14 @@ def test_fan_resume_does_not_pin_a_curve_that_ended_meanwhile(monkeypatch):
     assert done == ["enable 3"]
 
 
-def _reconcile_audio(monkeypatch, recorded_extras):
+def _reconcile_audio(monkeypatch, recorded_extras, recorded_converter="f37f847", converter="f37f847"):
     m = audio.Audio()
     calls = []
     extras = {"autogain": True, "dialog": False, "regulator": True, "virtualBass": False, "preGainDb": 0.0}
     m.dsp = lambda: {"enabled": True, "extras": extras,
-                     "setup": {"done": True, "extrasSignature": dsp_settings.extras_signature(recorded_extras)}}
+                     "setup": {"done": True, "extrasSignature": dsp_settings.extras_signature(recorded_extras),
+                               "converterVersion": recorded_converter}}
+    monkeypatch.setattr(convert, "converter_version", lambda: converter)
     monkeypatch.setattr(convert, "list_presets", lambda: {"game": {"balanced": True}})
     monkeypatch.setattr(convert, "venv_ok", lambda: True)
     monkeypatch.setattr(asus_fetch, "current_xml", lambda: "/tuning.xml")
@@ -905,6 +907,14 @@ def test_a_conversion_cut_off_by_an_unload_is_redone_on_start(monkeypatch):
     # dialog was switched off, the plugin unloaded mid-conversion: the recorded extras still have it on
     assert _reconcile_audio(monkeypatch, {"autogain": True, "dialog": True, "regulator": True}) == ["reconvert"]
     assert _reconcile_audio(monkeypatch, {"autogain": True, "dialog": False, "regulator": True}) == ["apply"]
+
+
+def test_presets_of_another_converter_are_redone_on_start(monkeypatch):
+    same = {"autogain": True, "dialog": False, "regulator": True}
+    # an update brought a new converter: its presets sound different, so they are made again
+    assert _reconcile_audio(monkeypatch, same, recorded_converter="628d041") == ["reconvert"]
+    assert _reconcile_audio(monkeypatch, same, recorded_converter=None) == ["reconvert"]  # never recorded
+    assert _reconcile_audio(monkeypatch, same, converter=None) == ["apply"]  # unknown here: leave them
 
 
 def test_a_conversion_where_every_preset_failed_is_an_error(tmp_path, monkeypatch):
