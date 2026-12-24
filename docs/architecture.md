@@ -140,18 +140,34 @@ as `window.DFL`, searches exports (`findModuleDetailsByExport`) and module-level
 What the layout patch relies on is unchanged in that build: the capability bits (GRIPS 10, TRACKPAD
 12, UPPERGRIPS 22, CAPJOYSTICK 24), the visibility test (`caps_filter`, plus `controller_filter` and
 `controller_exclude`, which only name Joy-Cons for these entries), the source test (`source_filter`,
--1 hides everywhere) and the rear-button section gated on the LeftGrip entry (55). New is
+-1 hides everywhere), the layout editor's list of bound inputs (shown whatever the filters say,
+except entries marked `dupe`) and the rear-button section gated on the LeftGrip entry (55). New is
 `subheader_caps_filter` on LeftGrip: with GRIPS and UPPERGRIPS both present the grips header comes
-from LeftGrip_Upper, which is also where it stays after the patch.
+from LeftGrip_Upper, so the patch drops that filter when it hides the upper pair and keeps the lower.
+
+Which rear buttons the Ally's two reach is InputPlumber's choice (its capability map), per model and
+version:
+
+| Device | Map | Rear buttons go to | In Steam |
+|---|---|---|---|
+| ROG Xbox Ally X, InputPlumber 0.78 (SteamOS 3.9.10) | `aly2` | `LeftPaddle2`/`RightPaddle2` | L5/R5 (`LeftGrip`/`RightGrip`) |
+| ROG Xbox Ally X, InputPlumber 0.79+ | `aly2` | `LeftPaddle1`/`RightPaddle1`; Armoury Crate long press on `LeftPaddle2` | L4/R4, L5 |
+| ROG Ally X | `aly1` | `LeftPaddle1`/`RightPaddle1` | L4/R4 (`*_Upper`) |
+
+The layout module reads the map InputPlumber uses for the device (the gyro override in
+`/etc/inputplumber/devices.d` or the stock device config, its `capability_map_id`, the map with that
+`id` in `/etc/inputplumber/capability_maps.d` or `/usr/share/inputplumber/capability_maps`) and
+reports Steam's entries it reaches (`details.rear.used`); the patch hides each other one with
+`source_filter = -1` and `dupe = true` and leaves the GRIPS and UPPERGRIPS bits alone. Up to 0.6.1
+it always kept L4/R4 and cleared GRIPS, which hid the Xbox Ally X's rear buttons on SteamOS 3.9.
 
 That client is also 64-bit (`steamrt64/steam`, `steamrt64/steamclient.so`; the 32-bit
 `ubuntu12_32/steamclient.so` is still on disk but not loaded). There the Ally's capability mask
 0x160bfff is an immediate in code (`mov eax, imm32`, three sites), not the 16-byte read-only constant
 the 0.5.x shim patched through LD_PRELOAD, so the shim found nothing. The layout fix is now UI-only:
-it clears TRACKPAD and CAPJOYSTICK on the controller objects together with GRIPS, which hides the
-trackpad sections and pickers the same way (checked on the RC73XA: the layout summary lists no
-trackpads with the two bits cleared), takes effect without a Steam restart and removes the shim's
-files left by 0.5.x.
+it clears TRACKPAD and CAPJOYSTICK on the controller objects, which hides the trackpad sections and
+pickers the same way (checked on the RC73XA: the layout summary lists no trackpads with the two bits
+cleared), takes effect without a Steam restart and removes the shim's files left by 0.5.x.
 
 Decky 4 keeps `utilities/install_plugin`, `DeckyPluginLoader.deckyState` (`publicState`,
 `setActivePlugin`) and `routerHook.addPatch`; Steam still sets `SteamUIStore`, `appStore` and

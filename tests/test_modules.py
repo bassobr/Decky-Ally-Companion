@@ -582,3 +582,88 @@ def test_limit_set_in_steam_ends_full_charge(monkeypatch):
     asyncio.run(m._full_loop())
     assert written == [] and m.cfg["fullOnce"] is None
     assert "set_charge_limit" not in m.actions()
+
+
+# ------------------------------------------------------------------ rear buttons through InputPlumber
+
+PADDLE_MAP = """# Capability map
+version: 1
+kind: CapabilityMap
+name: {name}
+id: {id}
+mapping:
+  - name: Armoury Crate (Long)
+    source_events:
+      - keyboard: KeyF16
+    target_event:
+      gamepad:
+        button: {ac}
+  - name: Left Paddle
+    source_events:
+      - keyboard: KeyF14
+    target_event:
+      gamepad:
+        button: {left}
+  - name: Right Paddle
+    source_events:
+      - gamepad:
+          button: LeftPaddle2   # a source, not a target
+    target_event:
+      gamepad:
+        button: {right}
+"""
+
+
+def _inputplumber(tmp_path, monkeypatch, map_id, ac, left, right, override=None):
+    stock = tmp_path / "usr" / "devices"
+    maps = tmp_path / "usr" / "capability_maps"
+    etc_maps = tmp_path / "etc" / "capability_maps.d"
+    for d in (stock, maps, etc_maps):
+        d.mkdir(parents=True, exist_ok=True)
+    (stock / "50-rog_xbox_ally.yaml").write_text(f"name: ASUS ROG Xbox Ally\ncapability_map_id: {map_id}\n")
+    (maps / "ally_type2.yaml").write_text(PADDLE_MAP.format(name="Ally Type 2", id=map_id, ac=ac, left=left, right=right))
+    (maps / "other.yaml").write_text(PADDLE_MAP.format(name="Other", id="zz9", ac="QuickAccess", left="LeftPaddle2",
+                                                       right="RightPaddle2"))
+    monkeypatch.setattr(gyro, "config_file", lambda: "50-rog_xbox_ally.yaml")
+    monkeypatch.setattr(gyro, "stock_path", lambda: str(stock / "50-rog_xbox_ally.yaml"))
+    monkeypatch.setattr(gyro, "override_path", lambda: str(override or tmp_path / "etc" / "devices.d" / "none.yaml"))
+    monkeypatch.setattr(gamepad_layout, "CAPABILITY_MAP_DIRS", (str(etc_maps), str(maps)))
+    gamepad_layout._REAR_CACHE.update(key=None, value=None)
+    return etc_maps
+
+
+def test_rear_buttons_follow_inputplumbers_map(tmp_path, monkeypatch):
+    # Xbox Ally X with InputPlumber 0.78: the rear buttons are the Deck's lower pair (L5/R5)
+    _inputplumber(tmp_path, monkeypatch, "aly2", "RightTop", "LeftPaddle2", "RightPaddle2")
+    r = gamepad_layout.rear_inputs()
+    assert r["used"] == ["LeftGrip", "RightGrip"] and r["map"] == "aly2" and r["file"].endswith("ally_type2.yaml")
+    # InputPlumber 0.79: rear buttons on the upper pair, the Armoury Crate key's long press on L5
+    _inputplumber(tmp_path, monkeypatch, "aly2", "LeftPaddle2", "LeftPaddle1", "RightPaddle1")
+    assert gamepad_layout.rear_inputs()["used"] == ["LeftGrip", "LeftGrip_Upper", "RightGrip_Upper"]
+    # ROG Ally X (aly1): the upper pair
+    _inputplumber(tmp_path, monkeypatch, "aly1", "QuickAccess2", "LeftPaddle1", "RightPaddle1")
+    assert gamepad_layout.rear_inputs()["used"] == ["LeftGrip_Upper", "RightGrip_Upper"]
+
+
+def test_a_map_in_etc_and_the_gyro_override_win(tmp_path, monkeypatch):
+    etc_maps = _inputplumber(tmp_path, monkeypatch, "aly2", "RightTop", "LeftPaddle2", "RightPaddle2")
+    (etc_maps / "mine.yaml").write_text(PADDLE_MAP.format(name="Mine", id="aly2", ac="RightTop", left="LeftPaddle1",
+                                                          right="RightPaddle1"))
+    gamepad_layout._REAR_CACHE.update(key=None, value=None)
+    assert gamepad_layout.rear_inputs()["used"] == ["LeftGrip_Upper", "RightGrip_Upper"]
+    override = tmp_path / "etc" / "devices.d" / "50-rog_xbox_ally.yaml"
+    override.parent.mkdir(parents=True)
+    override.write_text("# managed-by: ally-companion\nname: ASUS ROG Xbox Ally\ncapability_map_id: zz9\n")
+    _inputplumber(tmp_path, monkeypatch, "aly2", "RightTop", "LeftPaddle2", "RightPaddle2", override=override)
+    assert gamepad_layout.rear_inputs()["map"] == "zz9"
+
+
+def test_unknown_mapping_hides_no_rear_button(tmp_path, monkeypatch):
+    _inputplumber(tmp_path, monkeypatch, "aly7", "RightTop", "LeftPaddle2", "RightPaddle2")
+    (tmp_path / "usr" / "devices" / "50-rog_xbox_ally.yaml").write_text("name: x\ncapability_map_id: missing\n")
+    gamepad_layout._REAR_CACHE.update(key=None, value=None)
+    r = gamepad_layout.rear_inputs()
+    assert r["used"] is None and "missing" in r["error"]
+    monkeypatch.setattr(gyro, "config_file", lambda: None)
+    gamepad_layout._REAR_CACHE.update(key=None, value=None)
+    assert gamepad_layout.rear_inputs()["used"] is None
