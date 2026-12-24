@@ -671,13 +671,57 @@ def test_unknown_mapping_hides_no_rear_button(tmp_path, monkeypatch):
 
 # ------------------------------------------------------------------ controller emulation
 
+TGT = "/org/shadowblip/InputPlumber/devices/target"
+
+
 class _InputPlumber:
-    """InputPlumber's D-Bus API as the emulation module uses it."""
+    """InputPlumber 0.78's D-Bus API as the emulation module uses it: the built-in controller's device,
+    its targets and the manager. Target paths are numbered per class, lowest free number first, and
+    SetTargetDevices starts new targets before it stops old ones, as InputPlumber does."""
 
     def __init__(self, targets, name="ASUS ROG Xbox Ally"):
-        self.targets = list(targets)
         self.name = name
-        self.calls = []
+        self.objects = {}  # target objects on the bus: path -> type
+        self.listed = []  # the device's TargetDevices
+        self.calls = []  # SetTargetDevices arguments
+        self.manager_calls = []
+        self.targets = targets
+
+    @property
+    def targets(self):
+        return [self.objects[p] for p in self.listed if p in self.objects]
+
+    @targets.setter
+    def targets(self, types):  # a new device: InputPlumber started, steamos-manager set it
+        self.objects.clear()
+        self.listed = [self._new(t) for t in types]
+
+    def _new(self, kind):
+        cls = kind if kind in ("mouse", "keyboard") else "gamepad"
+        i = 0
+        while f"{TGT}/{cls}{i}" in self.objects:
+            i += 1
+        self.objects[f"{TGT}/{cls}{i}"] = kind
+        return f"{TGT}/{cls}{i}"
+
+    def path_of(self, kind):
+        return next(p for p in self.listed if self.objects.get(p) == kind)
+
+    def kill(self, kind):
+        """The target's poll loop ended: gone from the bus, still listed."""
+        p = self.path_of(kind)
+        del self.objects[p]
+        return p
+
+    def set_targets(self, types):
+        if any(p not in self.objects for p in self.listed):
+            return  # target_kinds_running fails ("device no longer exists"): logged, nothing changes
+        keep = [p for p in self.listed if self.objects[p] in types]
+        new = [self._new(t) for t in types if t not in [self.objects[p] for p in keep]]
+        for p in self.listed:
+            if p not in keep:
+                del self.objects[p]
+        self.listed = keep + new
 
     def install(self, monkeypatch):
         dev = "/org/shadowblip/InputPlumber/CompositeDevice0"
@@ -690,18 +734,31 @@ class _InputPlumber:
             if path == dev and name == "Name":
                 return self.name
             if path == dev and name == "TargetDevices":
-                return [f"{dev}/target{i}" for i in range(len(self.targets))]
+                return list(self.listed)
             if name == "DeviceType":
-                return self.targets[int(path.rsplit("target", 1)[1])]
+                return self.objects.get(path)
             return None
 
         def call(svc, path, iface, method, sig, *args, **kw):
+            if path == emulation.INPUTPLUMBER_MANAGER:
+                self.manager_calls.append((method, *args))
+                if method == "CreateTargetDevice":
+                    return self._new(args[0])
+                if method == "AttachTargetDevice":
+                    assert args[1] == dev and args[0] in self.objects
+                    if args[0] not in self.listed:
+                        self.listed.append(args[0])  # else it takes the dead entry's place
+                    return None
+                if method == "StopTargetDevice":
+                    self.objects.pop(args[0], None)
+                    return None
             assert path == dev and method == "SetTargetDevices" and sig == "as" and args[0] == len(args) - 1
             self.calls.append(list(args[1:]))
-            self.targets = list(args[1:])
+            self.set_targets(list(args[1:]))
 
         monkeypatch.setattr(emulation.dbus, "try_get_property", prop)
         monkeypatch.setattr(emulation.dbus, "call", call)
+        monkeypatch.setattr(emulation, "GONE_SETTLE_S", 0)
         return dev
 
 
@@ -713,6 +770,10 @@ def _emulation(monkeypatch, cfg=None, targets=("deck-uhid",)):
     return m, ip
 
 
+ELITE = ["xbox-elite", "mouse", "keyboard"]
+TO_ELITE = [["mouse", "keyboard"], ELITE]  # the old gamepad target first, then the new one
+
+
 def test_deck_mode_never_writes(monkeypatch):
     m, ip = _emulation(monkeypatch)
     asyncio.run(m.apply())
@@ -722,22 +783,34 @@ def test_deck_mode_never_writes(monkeypatch):
 def test_a_mode_is_set_and_set_again_after_steamos_manager(monkeypatch):
     m, ip = _emulation(monkeypatch, {"mode": "xbox-elite"})
     asyncio.run(m.apply())
-    assert ip.calls == [["xbox-elite", "mouse", "keyboard"]] and m.cfg["applied"] == ["xbox-elite", "mouse", "keyboard"]
+    assert ip.calls == TO_ELITE and m.cfg["applied"] == ELITE
     asyncio.run(m.apply())
-    assert len(ip.calls) == 1  # already in place: nothing written
+    assert len(ip.calls) == 2  # already in place: nothing written
     ip.targets = ["deck-uhid"]  # the device was re-created and steamos-manager made it a Deck again
     asyncio.run(m.apply())
-    assert ip.calls[-1] == ["xbox-elite", "mouse", "keyboard"]
+    assert ip.calls[-2:] == TO_ELITE
     asyncio.run(m.change_options({"mode": "deck"}))  # back to the Deck: once, because this module changed it
     assert ip.calls[-1] == ["deck-uhid"] and m.cfg["applied"] is None
     asyncio.run(m.apply())
-    assert len(ip.calls) == 3  # in Deck mode with nothing of its own left: no more writes
+    assert len(ip.calls) == 5  # in Deck mode with nothing of its own left: no more writes
+
+
+def test_a_new_gamepad_target_takes_the_lowest_path(monkeypatch):
+    m, ip = _emulation(monkeypatch, {"mode": "xbox-elite"})
+    asyncio.run(m.apply())
+    assert ip.path_of("xbox-elite") == f"{TGT}/gamepad0"  # deck-uhid's, stopped first
+    asyncio.run(m.change_options({"mode": "xbox"}))
+    assert ip.calls[-2:] == [["mouse", "keyboard"], ["xbox-series", "mouse", "keyboard"]]
+    assert ip.path_of("xbox-series") == f"{TGT}/gamepad0"
+    one_step = _InputPlumber(["deck-uhid"])
+    one_step.set_targets(ELITE)  # how InputPlumber numbers a switch in one call
+    assert one_step.path_of("xbox-elite") == f"{TGT}/gamepad1"
 
 
 def test_a_game_profile_switches_for_one_game(monkeypatch):
     m, ip = _emulation(monkeypatch)
     asyncio.run(m.set_override({"mode": "dualsense-edge"}))
-    assert ip.calls == [["ds5-edge", "mouse", "keyboard"]] and m.effective == "dualsense-edge"
+    assert ip.calls == [["mouse", "keyboard"], ["ds5-edge", "mouse", "keyboard"]] and m.effective == "dualsense-edge"
     asyncio.run(m.set_override(None))  # the game ended
     assert ip.calls[-1] == ["deck-uhid"] and m.effective == "deck"
 
@@ -745,7 +818,7 @@ def test_a_game_profile_switches_for_one_game(monkeypatch):
 def test_emulation_leaves_other_controllers_and_restores_on_uninstall(monkeypatch):
     m, ip = _emulation(monkeypatch, {"mode": "steam-controller"})
     asyncio.run(m.apply())
-    assert ip.calls == [["hori-steam", "mouse", "keyboard"]]
+    assert ip.calls[-1] == ["hori-steam", "mouse", "keyboard"]
     asyncio.run(m.uninstall())
     assert ip.calls[-1] == ["deck-uhid"]
     ip2 = _InputPlumber(["xbox-elite"], name="Some other pad")
@@ -783,53 +856,97 @@ def test_layout_shows_the_pause_for_another_controller_type():
     assert m.refine("applied", "", {}) == ("applied", "")
 
 
-def _dead_target(monkeypatch, cfg, dead_reads):
-    """InputPlumber whose gamepad target died: listed, but gone from the bus for `dead_reads` reads."""
-    m, ip = _emulation(monkeypatch, cfg, targets=("xbox-elite", "mouse", "keyboard"))
-    reads = {"n": 0}
+def _dead_target(monkeypatch, cfg, one_step=False):
+    """The Elite target in place; returns (module, InputPlumber, restarts). one_step: someone else
+    switched in one SetTargetDevices call, so the Elite target is gamepad1 and gamepad0 is free."""
+    m, ip = _emulation(monkeypatch, cfg, targets=("deck-uhid",) if one_step else ELITE)
+    if one_step:
+        ip.set_targets(ELITE)
     restarts = []
-    inner = emulation.dbus.try_get_property
-
-    def prop(svc, path, iface, name, **kw):
-        if name == "DeviceType" and path.endswith("target0"):
-            reads["n"] += 1
-            if reads["n"] <= dead_reads:
-                return None  # Unknown object: the target's task has ended
-        return inner(svc, path, iface, name, **kw)
 
     async def restart(modules, blocked):
         restarts.append(1)
-        reads["n"] = dead_reads  # a restart brings a working target back
+        ip.targets = ["deck-uhid"]  # a new device; the next check sets the mode again
         return True, ""
 
-    monkeypatch.setattr(emulation.dbus, "try_get_property", prop)
     monkeypatch.setattr(emulation.inputplumber, "restart", restart)
     monkeypatch.setattr(emulation, "DEAD_RECHECK_S", 0)
     m._check_soon = lambda: None
     return m, ip, restarts
 
 
-def test_a_dead_target_restarts_inputplumber(monkeypatch):
-    m, ip, restarts = _dead_target(monkeypatch, {"mode": "xbox-elite"}, dead_reads=2)
+def test_a_dead_target_is_replaced_on_its_path(monkeypatch):
+    m, ip, restarts = _dead_target(monkeypatch, {"mode": "xbox-elite"})
+    dead = ip.kill("xbox-elite")
     asyncio.run(m.apply())
-    assert restarts == [1] and ip.calls == []  # SetTargetDevices would fail on the dead target
+    assert restarts == [] and ip.calls == []  # SetTargetDevices would fail on the dead entry
+    assert [c[0] for c in ip.manager_calls] == ["CreateTargetDevice", "AttachTargetDevice"]
+    assert ip.path_of("xbox-elite") == dead and sorted(ip.targets) == sorted(ELITE)
+    assert "replaced the stopped xbox-elite target" in m.details()["last"]
+    asyncio.run(m.change_options({"mode": "dualsense-edge"}))  # the device works normally again
+    assert ip.calls[-1] == ["ds5-edge", "mouse", "keyboard"] and "ds5-edge" in ip.targets
+
+
+def test_a_replacement_on_another_path_falls_back_to_a_restart(monkeypatch):
+    m, ip, restarts = _dead_target(monkeypatch, {"mode": "xbox-elite"}, one_step=True)
+    ip.kill("xbox-elite")  # gamepad1; a new target would get gamepad0
+    asyncio.run(m.apply())
+    assert [c[0] for c in ip.manager_calls] == ["CreateTargetDevice", "StopTargetDevice"]
+    assert restarts == [1]  # the stray gamepad0 was stopped before (StopTargetDevice above)
     assert "InputPlumber restarted" in m.details()["last"]
 
 
+def test_a_replacement_that_cannot_attach_is_stopped(monkeypatch):
+    m, ip, restarts = _dead_target(monkeypatch, {"mode": "xbox-elite"})
+    inner = emulation.dbus.call
+
+    def call(svc, path, iface, method, sig, *args, **kw):
+        if method == "AttachTargetDevice":
+            ip.manager_calls.append((method, *args))
+            raise emulation.dbus.DBusError("Failed to attach target device")
+        return inner(svc, path, iface, method, sig, *args, **kw)
+
+    monkeypatch.setattr(emulation.dbus, "call", call)
+    ip.kill("xbox-elite")
+    asyncio.run(m.apply())
+    assert [c[0] for c in ip.manager_calls] == ["CreateTargetDevice", "AttachTargetDevice", "StopTargetDevice"]
+    assert restarts == [1]
+
+
 def test_a_target_seen_dead_once_is_left_alone(monkeypatch):
-    m, ip, restarts = _dead_target(monkeypatch, {"mode": "xbox-elite"}, dead_reads=1)
-    asyncio.run(m.apply())  # a switch in progress: the second look finds it
-    assert restarts == [] and ip.calls == []
+    m, ip, restarts = _dead_target(monkeypatch, {"mode": "xbox-elite"})
+    inner = emulation.dbus.try_get_property
+    reads = {"n": 0}
+
+    def prop(svc, path, iface, name, **kw):
+        if name == "DeviceType" and path == f"{TGT}/gamepad0":
+            reads["n"] += 1
+            if reads["n"] == 1:
+                return None  # a switch in progress: the second look finds it
+        return inner(svc, path, iface, name, **kw)
+
+    monkeypatch.setattr(emulation.dbus, "try_get_property", prop)
+    asyncio.run(m.apply())
+    assert restarts == [] and ip.calls == [] and ip.manager_calls == []
 
 
-def test_restarts_stop_when_the_target_keeps_dying(monkeypatch):
-    m, ip, restarts = _dead_target(monkeypatch, {"mode": "xbox-elite"}, dead_reads=10 ** 6)
+def test_replacements_and_restarts_are_limited(monkeypatch):
+    m, ip, restarts = _dead_target(monkeypatch, {"mode": "xbox-elite"})
+    for _ in range(emulation.MAX_REPLACEMENTS):
+        ip.kill("xbox-elite")
+        asyncio.run(m.reapply_if_enabled(force=True))
+    assert restarts == [] and sorted(ip.targets) == sorted(ELITE)
+    ip.kill("xbox-elite")
+    asyncio.run(m.reapply_if_enabled(force=True))  # one replacement too many: a restart instead
+    assert restarts == [1]
 
-    async def restart(modules, blocked):
+    async def restart(modules, blocked):  # a restart that does not help
         restarts.append(1)
         return True, ""
 
     monkeypatch.setattr(emulation.inputplumber, "restart", restart)
+    ip.targets = ELITE
+    ip.kill("xbox-elite")
     for _ in range(5):
         asyncio.run(m.reapply_if_enabled(force=True))
     assert len(restarts) == emulation.MAX_RESTARTS
@@ -838,6 +955,22 @@ def test_restarts_stop_when_the_target_keeps_dying(monkeypatch):
 
 
 def test_deck_mode_leaves_a_dead_target_to_steamos(monkeypatch):
-    m, ip, restarts = _dead_target(monkeypatch, {"mode": "deck"}, dead_reads=10 ** 6)
+    m, ip, restarts = _dead_target(monkeypatch, {"mode": "deck"})
+    ip.kill("xbox-elite")
     asyncio.run(m.apply())
-    assert restarts == [] and ip.calls == []
+    assert restarts == [] and ip.calls == [] and ip.manager_calls == []
+
+
+def test_a_removed_virtual_input_device_starts_a_quick_check(monkeypatch):
+    m, ip = _emulation(monkeypatch, {"mode": "xbox-elite"})
+    quick = []
+    m._check_quick = lambda: quick.append(1)
+    gone = {"ACTION": "remove", "SUBSYSTEM": "input", "DEVPATH": "/devices/virtual/input/input57"}
+    asyncio.run(m._on_input(gone))
+    asyncio.run(m._on_input({**gone, "DEVPATH": "/devices/virtual/input/input57/event14"}))
+    asyncio.run(m._on_input({**gone, "ACTION": "add"}))
+    asyncio.run(m._on_input({**gone, "DEVPATH": "/devices/pci0000:00/0000:00:08.1/usb1/1-1/input/input9"}))
+    assert quick == [1]
+    asyncio.run(m.change_options({"mode": "deck"}))
+    asyncio.run(m._on_input(gone))
+    assert quick == [1]  # the Steam Deck target is steamos-manager's
