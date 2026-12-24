@@ -91,7 +91,16 @@ controllers are never touched. It writes only when the mode is not Steam Deck, o
 Steam Deck after it had switched away (`applied` in its settings; also on uninstall). It checks again
 2, 5 and 10 s after resume and after a `hid` bind uevent, and every 10 s while a mode other than
 Steam Deck is in force; after an InputPlumber restart the Elite target was back within 3 s. A game
-profile's `controller` part overrides the mode while that game runs. The gyro fix and the gamepad
+profile's `controller` part overrides the mode while that game runs. InputPlumber 0.78's Xbox targets (uinput, `xpad.rs`) end their poll loop on any error of a
+rumble upload or erase (`process_ff_upload(..)?`, `process_ff_erase(..)?`). Seen after Mafia III:
+an upload to the gamepad source failed ("ChannelClosed"), later uploads each waited for the 1 s
+response timeout, and about 20 s later an erase on the game's exit returned EINVAL and the target
+stopped. The dead target stays in `TargetDevices` but is gone from the bus, the controller sends
+nothing, and `SetTargetDevices` fails ("device no longer exists", from `target_kinds_running`), so
+only an InputPlumber restart helps. The module treats a listed target without a `DeviceType` (seen
+twice, 2 s apart) as dead and restarts InputPlumber the way the Reconnect button does
+(`inputplumber.restart`: restart, then vibration and lighting sent again), at most three times in
+15 minutes; it also checks 2, 5 and 10 s after every game start and end. The gyro fix and the gamepad
 layout are made for `deck-uhid`: the gyro page says so when another target is active, and the
 layout patch is reverted in Steam's memory while the effective mode is not Steam Deck.
 

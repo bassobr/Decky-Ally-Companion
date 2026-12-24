@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.1 (2026-12-24)
+
+- Controller emulation: the controller no longer stays dead after a game in the Xbox Elite or Xbox
+  mode. InputPlumber 0.78's Xbox targets stop for good on a rumble error, as when a game exits while
+  rumble requests are backed up; the controller then sends nothing and InputPlumber refuses every
+  new controller type until it restarts (seen after Mafia III on the Xbox Ally X). The plugin now
+  notices a controller target that is listed but no longer answers (checked twice, 2 s apart, also
+  right after every game start and end) and restarts InputPlumber like the Reconnect button does,
+  then sets the chosen type again. At most three times in 15 minutes; after that the Controller page
+  says so instead of restarting again. In Steam Deck mode nothing changes.
+
 ## 0.7.0 (2026-12-24)
 
 - Controller emulation, as Handheld Daemon offers it: the Controller page picks which controller the

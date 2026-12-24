@@ -10,9 +10,8 @@ import decky  # type: ignore
 
 sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "py_modules"))
 
-from allycompanion import backup, cleanup, userfs, conflicts, deckyfix, device, diagnostics, live, migrate, paths, settings, steam, updater  # noqa: E402
+from allycompanion import backup, cleanup, userfs, conflicts, deckyfix, device, diagnostics, inputplumber, live, migrate, paths, settings, steam, updater  # noqa: E402
 from allycompanion.jacksense import JackSense  # noqa: E402
-from allycompanion.util import run  # noqa: E402
 from allycompanion.module import Context, spawn  # noqa: E402
 from allycompanion.modules import MODULES  # noqa: E402
 from allycompanion.registry import Registry  # noqa: E402
@@ -178,14 +177,9 @@ class Plugin:
 
     async def repair_controller(self) -> Dict[str, Any]:
         """Restart InputPlumber, then send everything the controller MCU keeps again."""
-        r = await asyncio.to_thread(run, ["systemctl", "restart", "inputplumber"], 30)
-        if not r.ok:
-            return {"ok": False, "error": (r.err or r.out).strip()[:200]}
-        await asyncio.sleep(3)
-        for mid in ("vibration", "lighting"):
-            m = self.registry.modules.get(mid)
-            if m and m.supported()[0] and mid not in self.registry.blocked:
-                await m.on_resume(0.0)
+        ok, error = await inputplumber.restart(self.registry.modules, self.registry.blocked)
+        if not ok:
+            return {"ok": False, "error": error}
         decky.logger.info("controller repaired: inputplumber restarted, settings re-sent")
         return {"ok": True, "error": ""}
 

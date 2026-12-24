@@ -781,3 +781,63 @@ def test_layout_shows_the_pause_for_another_controller_type():
     assert state == "info" and "Xbox Elite" in msg
     asyncio.run(m.report_ui({"ok": True}))
     assert m.refine("applied", "", {}) == ("applied", "")
+
+
+def _dead_target(monkeypatch, cfg, dead_reads):
+    """InputPlumber whose gamepad target died: listed, but gone from the bus for `dead_reads` reads."""
+    m, ip = _emulation(monkeypatch, cfg, targets=("xbox-elite", "mouse", "keyboard"))
+    reads = {"n": 0}
+    restarts = []
+    inner = emulation.dbus.try_get_property
+
+    def prop(svc, path, iface, name, **kw):
+        if name == "DeviceType" and path.endswith("target0"):
+            reads["n"] += 1
+            if reads["n"] <= dead_reads:
+                return None  # Unknown object: the target's task has ended
+        return inner(svc, path, iface, name, **kw)
+
+    async def restart(modules, blocked):
+        restarts.append(1)
+        reads["n"] = dead_reads  # a restart brings a working target back
+        return True, ""
+
+    monkeypatch.setattr(emulation.dbus, "try_get_property", prop)
+    monkeypatch.setattr(emulation.inputplumber, "restart", restart)
+    monkeypatch.setattr(emulation, "DEAD_RECHECK_S", 0)
+    m._check_soon = lambda: None
+    return m, ip, restarts
+
+
+def test_a_dead_target_restarts_inputplumber(monkeypatch):
+    m, ip, restarts = _dead_target(monkeypatch, {"mode": "xbox-elite"}, dead_reads=2)
+    asyncio.run(m.apply())
+    assert restarts == [1] and ip.calls == []  # SetTargetDevices would fail on the dead target
+    assert "InputPlumber restarted" in m.details()["last"]
+
+
+def test_a_target_seen_dead_once_is_left_alone(monkeypatch):
+    m, ip, restarts = _dead_target(monkeypatch, {"mode": "xbox-elite"}, dead_reads=1)
+    asyncio.run(m.apply())  # a switch in progress: the second look finds it
+    assert restarts == [] and ip.calls == []
+
+
+def test_restarts_stop_when_the_target_keeps_dying(monkeypatch):
+    m, ip, restarts = _dead_target(monkeypatch, {"mode": "xbox-elite"}, dead_reads=10 ** 6)
+
+    async def restart(modules, blocked):
+        restarts.append(1)
+        return True, ""
+
+    monkeypatch.setattr(emulation.inputplumber, "restart", restart)
+    for _ in range(5):
+        asyncio.run(m.reapply_if_enabled(force=True))
+    assert len(restarts) == emulation.MAX_RESTARTS
+    state, msg = m.refine("info", "", m.details())
+    assert state == "error" and "keeps stopping" in msg
+
+
+def test_deck_mode_leaves_a_dead_target_to_steamos(monkeypatch):
+    m, ip, restarts = _dead_target(monkeypatch, {"mode": "deck"}, dead_reads=10 ** 6)
+    asyncio.run(m.apply())
+    assert restarts == [] and ip.calls == []
