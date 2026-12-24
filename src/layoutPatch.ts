@@ -1,32 +1,31 @@
 /**
  * The gamepad layout fix (ported from Ally Fix, https://github.com/lonsdaleite/Ally-Fix, MIT): take the
- * trackpads, the touch-sensitive sticks and the lower rear pair (L5/R5) out of Steam Input's screens.
+ * trackpads, the touch-sensitive sticks and the rear buttons the Ally does not have out of Steam
+ * Input's screens.
  *
  * Steam's UI decides what to show from the capability bits of the controller objects in its
- * controller store. TRACKPAD and CAPJOYSTICK are simply cleared there (up to 0.5.x a native shim
- * did that in the 32-bit steamclient.so; the 64-bit client has the mask in code). Clearing GRIPS
- * alone cannot express "upper rear pair only", because Steam models the upper pair as an extension
- * of the lower one (its caps_filter is GRIPS|UPPERGRIPS) and gates the whole rear-button section on
- * the lower-left entry. So the metadata table is edited first, anchored on the entries'
- * string ids (the same ids configs use), never on offsets in the bundle:
- *   - both *_Upper entries and LeftGrip get caps_filter = UPPERGRIPS (LeftGrip keeps the
- *     section gate open), LeftGrip gets source_filter = -1 (hidden in every source),
- *   - LeftGrip and RightGrip get dupe = true: the layout editor lists every input that has a
- *     binding whatever the capabilities say (a desktop layout binds L5/R5), except "dupe" ones,
- *     and Steam reads the flag nowhere else but in the bound-inputs list of the summary,
- *   - then the GRIPS bit is cleared on the controller objects, which drops RightGrip by
- *     Steam's own rule and removes the pair from the diagram and the binding pickers.
- * The bit lives on objects Steam rebuilds on native events (game launch…), so the clamp is
- * a lazy read-wrap of the controller store's getters, not a one-shot write.
+ * controller store and from its button metadata table:
+ *   - TRACKPAD and CAPJOYSTICK are cleared on the controller objects (up to 0.5.x a native shim did
+ *     that in the 32-bit steamclient.so; the 64-bit client has the mask in code). The bits live on
+ *     objects Steam rebuilds on native events (game launch…), so this is a lazy read-wrap of the
+ *     controller store's getters, not a one-shot write.
+ *   - Steam presents the Deck's four rear buttons: LeftGrip_Upper/RightGrip_Upper (L4/R4) and
+ *     LeftGrip/RightGrip (L5/R5). The Ally has two, and which pair they reach is InputPlumber's
+ *     choice per model and version (the backend reads its capability map: details.rear.used). Each
+ *     entry nothing reaches gets source_filter = -1 (hidden in every source list) and dupe = true (the
+ *     layout editor lists every bound input whatever the filters say, except "dupe" ones; Steam reads
+ *     the flag nowhere else but in the summary's bound-inputs list). The GRIPS and UPPERGRIPS bits
+ *     stay: the rear-button section is gated on LeftGrip passing caps_filter, and the upper pair
+ *     needs both bits.
+ *   - When the upper pair is hidden and the lower one stays, LeftGrip loses its subheader_caps_filter:
+ *     with both grip bits set Steam leaves the section header to LeftGrip_Upper, which is hidden.
  *
- * Order matters: the table edits are all-or-nothing and self-checked first; the bit is
- * only clamped once they hold. Any failure leaves the client stock (four rear buttons).
- *
- * The self-check mirrors Steam's two row predicates (checked in the ES module client of December
- * 2026): visibility tests caps_filter (plus controller_filter/controller_exclude, which only name
- * Joy-Cons here), the source list tests source_filter; the rear-button section is shown while the
- * LeftGrip entry (55) passes the visibility test. Table and store are module-level variables in that
- * client, found by their shape through @decky/ui (steamModules.ts).
+ * The table edits are all-or-nothing and self-checked against Steam's predicates (checked in the
+ * ES module client of December 2026): rows test caps_filter (plus controller_filter/
+ * controller_exclude, which only name Joy-Cons here) and source_filter, the editor's bound-inputs
+ * list tests dupe, the section shows while LeftGrip passes caps_filter. The bits are only cleared
+ * once the table holds. Any failure leaves the client stock. Table and store are module-level
+ * variables in that client, found by their shape through @decky/ui (steamModules.ts).
  */
 import { moduleAction } from "./backend";
 import { applyControllerArt, revertControllerArt } from "./controllerArt";
@@ -43,21 +42,26 @@ const reportGamepadLayoutUi = (result: UiPatchResult | null) => moduleAction("ga
 const PIDS = [0x12fd, 0x12f0];
 const GRIPS = 1n << 10n;
 const TRACKPAD = 1n << 12n;
-const UPPERGRIPS = 1n << 22n;
 const CAPJOYSTICK = 1n << 24n;
-const HIDDEN = GRIPS | TRACKPAD | CAPJOYSTICK; // cleared on the Ally's controller objects
+const HIDDEN = TRACKPAD | CAPJOYSTICK; // cleared on the Ally's controller objects
 const STOCK_CAPS = 0x160bfffn;
 const HIDE_IN_ALL_SOURCES = -1;
 const IDS = ["LeftGrip", "RightGrip", "LeftGrip_Upper", "RightGrip_Upper"] as const;
 const GETTERS = ["GetController", "GetControllers", "GetControllersSorted", "GetUnboundControllers"];
+const FIELDS = ["caps_filter", "source_filter", "dupe", "subheader_caps_filter"] as const;
+const VERSION = 3; // the shape of Patched; an older one (an in-app update in this Steam session) is reverted first
 
-type GripId = (typeof IDS)[number];
-type Entry = { id: string; caps_filter: number | bigint; source_filter?: number; dupe?: boolean };
-type Saved = { caps_filter: number | bigint; source_filter: number | null; dupe: boolean | null };
+export type GripId = (typeof IDS)[number];
+type Field = (typeof FIELDS)[number];
+type Entry = { id: string; caps_filter?: number | bigint; source_filter?: number; dupe?: boolean;
+  subheader?: string; subheader_caps_filter?: number | bigint };
+type Saved = Record<Field, { has: boolean; value: unknown }>;
 
 interface Patched {
+  v?: number;
+  rearKey?: string; // the rear-button set this patch was made for
   byId: Record<GripId, Entry>;
-  orig: Record<GripId, Saved>;
+  orig: Record<GripId, any>; // Saved; up to 0.6.1 plain values with null for a missing field
   store: any;
   wrapped: Record<string, (...args: any[]) => any>;
   own: Record<string, PropertyDescriptor | undefined>; // a getter's own property before the wrap, if it had one
@@ -89,19 +93,42 @@ function gripEntries(table: any): Partial<Record<GripId, Entry>> {
   return byId;
 }
 
-/** Steam's row predicate as far as the grips are concerned: every caps_filter bit set, not hidden everywhere. */
-function passes(e: Entry, caps: bigint): boolean {
-  const cf = BigInt(e.caps_filter ?? 0);
-  return (caps & cf) === cf && (e.source_filter ?? 0) !== HIDE_IN_ALL_SOURCES;
+const bits = (v: unknown) => BigInt((v as number | bigint | undefined) ?? 0);
+const hasAll = (caps: bigint, filter: unknown) => (caps & bits(filter)) === bits(filter);
+
+/** Steam's rear-button row predicates: caps_filter (visibility), source_filter (source lists) and
+ * dupe (the editor's bound-inputs list). */
+function shown(e: Entry, caps: bigint): boolean {
+  return hasAll(caps, e.caps_filter) && (e.source_filter ?? 0) !== HIDE_IN_ALL_SOURCES && !e.dupe;
 }
 
-function restore(byId: Record<GripId, Entry>, orig: Record<GripId, Saved>) {
+/** Whether Steam draws the section header at this entry (its subheader rule). */
+function headerAt(e: Entry, caps: bigint): boolean {
+  if (!e.subheader) return false;
+  return !(e.subheader_caps_filter != null && hasAll(caps, e.subheader_caps_filter));
+}
+
+function snapshot(e: Entry): Saved {
+  const out = {} as Saved;
+  for (const f of FIELDS) out[f] = { has: f in e, value: (e as any)[f] };
+  return out;
+}
+
+function restore(byId: Record<GripId, Entry>, orig: Record<GripId, any>) {
   for (const id of IDS) {
-    byId[id].caps_filter = orig[id].caps_filter;
-    if (orig[id].source_filter === null) delete byId[id].source_filter;
-    else byId[id].source_filter = orig[id].source_filter;
-    if (orig[id].dupe === null || orig[id].dupe === undefined) delete byId[id].dupe; // 0.5.x saved no dupe
-    else byId[id].dupe = orig[id].dupe!;
+    const e: any = byId[id];
+    const o = orig[id];
+    if (!e || !o) continue;
+    for (const f of FIELDS) {
+      const s = o[f];
+      if (s && typeof s === "object" && "has" in s) { // this version
+        if (s.has) e[f] = s.value;
+        else delete e[f];
+      } else if (f in o) { // up to 0.6.1: the value itself, null for a field that was missing
+        if (s === null || s === undefined) delete e[f];
+        else e[f] = s;
+      }
+    }
   }
 }
 
@@ -112,9 +139,9 @@ const isAlly = (c: any) => c && PIDS.includes(c.unProductID) && typeof c.unCapab
 function clamper(cleared: WeakMap<object, bigint>) {
   const one = (c: any) => {
     if (!isAlly(c)) return;
-    const bits = c.unCapabilities & HIDDEN;
-    if (!bits) return;
-    cleared.set(c, (cleared.get(c) ?? 0n) | bits);
+    const b = c.unCapabilities & HIDDEN;
+    if (!b) return;
+    cleared.set(c, (cleared.get(c) ?? 0n) | b);
     c.unCapabilities &= ~HIDDEN;
   };
   return { one, list: (l: any) => { if (Array.isArray(l)) for (const c of l) one(c); } };
@@ -122,9 +149,13 @@ function clamper(cleared: WeakMap<object, bigint>) {
 
 const fail = (stage: string, error: string): UiPatchResult => ({ ok: false, stage, error });
 
-export function applyLayoutPatch(): UiPatchResult {
+const rearKeyOf = (used: readonly string[] | null) => JSON.stringify(used ? [...used].sort() : null);
+
+/** `used`: the rear-button entries InputPlumber reaches on this device; null when unknown (then the
+ * rear buttons stay as Steam shows them). */
+export function applyLayoutPatch(used: readonly string[] | null): UiPatchResult {
   const prev = window.__allyCompanionLayout;
-  if (prev && !prev.cleared) revertLayoutPatch(); // left by 0.5.x in this Steam session (an in-app update)
+  if (prev && (prev.v !== VERSION || prev.rearKey !== rearKeyOf(used))) revertLayoutPatch(); // older patch or other buttons
   else if (prev) return prev.result;
   if (!moduleSystemReady()) return fail("modules", "Steam's modules not reachable (needs Decky Loader 4)");
 
@@ -136,28 +167,31 @@ export function applyLayoutPatch(): UiPatchResult {
   });
   if (!found) return fail("metadata", "button table not found");
   const byId = gripEntries(found.value) as Record<GripId, Entry>;
-  if (IDS.filter((id) => passes(byId[id], STOCK_CAPS)).length !== 4) return fail("metadata", "stock filters look different");
+  if (IDS.filter((id) => shown(byId[id], STOCK_CAPS)).length !== 4) return fail("metadata", "stock filters look different");
   const orig = {} as Record<GripId, Saved>;
-  for (const id of IDS) {
-    orig[id] = { caps_filter: byId[id].caps_filter, source_filter: byId[id].source_filter ?? null, dupe: byId[id].dupe ?? null };
+  for (const id of IDS) orig[id] = snapshot(byId[id]);
+
+  const keep = used ? IDS.filter((id) => used.includes(id)) : [...IDS];
+  const hide = IDS.filter((id) => !keep.includes(id));
+  for (const id of hide) {
+    byId[id].source_filter = HIDE_IN_ALL_SOURCES;
+    byId[id].dupe = true;
   }
+  if (hide.includes("LeftGrip_Upper") && keep.includes("LeftGrip")) delete byId.LeftGrip.subheader_caps_filter;
 
-  byId.LeftGrip_Upper.caps_filter = UPPERGRIPS;
-  byId.RightGrip_Upper.caps_filter = UPPERGRIPS;
-  byId.LeftGrip.caps_filter = UPPERGRIPS; // keeps the section gate true…
-  byId.LeftGrip.source_filter = HIDE_IN_ALL_SOURCES; // …without showing its row
-  byId.LeftGrip.dupe = true; // not listed in the editor even when a layout binds it
-  byId.RightGrip.dupe = true;
-
-  // Self-check: with the bits clamped exactly the upper pair must survive the filters.
-  // Anything else means Steam's predicates changed under us — put the table back.
-  const visible = IDS.filter((id) => passes(byId[id], STOCK_CAPS & ~HIDDEN));
-  if (visible.length !== 2 || !visible.every((id) => id.endsWith("_Upper"))) {
+  // Self-check: with the bits cleared exactly the kept entries must pass, the section gate must stay
+  // open and one kept entry must carry the header. Anything else means Steam's predicates changed
+  // under us: put the table back.
+  const caps = STOCK_CAPS & ~HIDDEN;
+  const visible = IDS.filter((id) => shown(byId[id], caps));
+  const gate = hasAll(caps, byId.LeftGrip.caps_filter);
+  const header = keep.length === 0 || keep.some((id) => headerAt(byId[id], caps));
+  if (visible.join() !== keep.join() || (keep.length > 0 && !gate) || !header) {
     restore(byId, orig);
-    return fail("selfcheck", `rows after patch: ${visible.join(",") || "none"}`);
+    return fail("selfcheck", `rows after patch: ${visible.join(",") || "none"}, gate ${gate}, header ${header}`);
   }
 
-  // ---- stage 2: clamp the bits, only now -----------------------------------------
+  // ---- stage 2: clear the bits, only now -----------------------------------------
   const storeHit = findSteamValue(isControllerStore);
   if (!storeHit) {
     restore(byId, orig);
@@ -169,11 +203,11 @@ export function applyLayoutPatch(): UiPatchResult {
   const wrapped: Record<string, (...args: any[]) => any> = {};
   const own: Record<string, PropertyDescriptor | undefined> = {};
   for (const name of GETTERS) {
-    const orig = cstore[name];
-    if (typeof orig !== "function") continue;
+    const getter = cstore[name];
+    if (typeof getter !== "function") continue;
     own[name] = Object.getOwnPropertyDescriptor(cstore, name);
     const fn = function (this: any, ...args: any[]) {
-      const res = orig.apply(this, args);
+      const res = getter.apply(this, args);
       clamp.list(this?.m_controllerList);
       if (Array.isArray(res)) clamp.list(res);
       else clamp.one(res);
@@ -185,12 +219,14 @@ export function applyLayoutPatch(): UiPatchResult {
   clamp.list(cstore.m_controllerList);
   clamp.list(cstore.m_unboundControllerList);
 
-  const caps = (cstore.m_controllerList ?? []).filter(isAlly).map((c: any) => "0x" + c.unCapabilities.toString(16));
+  const capsNow = (cstore.m_controllerList ?? []).filter(isAlly).map((c: any) => "0x" + c.unCapabilities.toString(16));
   // The picture rides along: its failure only shows in the details, never fails the fix.
   let art = "skipped";
   try { art = applyControllerArt(); } catch (e) { art = `failed: ${e}`; }
-  const result: UiPatchResult = { ok: true, module: found.moduleId, wrapped: Object.keys(wrapped), caps, art };
-  window.__allyCompanionLayout = { byId, orig, store: cstore, wrapped, own, cleared, result };
+  const result: UiPatchResult = { ok: true, module: found.moduleId, wrapped: Object.keys(wrapped), caps: capsNow, art,
+    rear: used ? [...keep] : null };
+  window.__allyCompanionLayout = { v: VERSION, rearKey: rearKeyOf(used), byId, orig, store: cstore, wrapped, own,
+    cleared, result };
   return result;
 }
 
@@ -210,8 +246,8 @@ export function revertLayoutPatch(): boolean {
     for (const c of l) {
       if (!isAlly(c)) continue;
       // 0.5.x cleared GRIPS alone and kept no record
-      const bits = p.cleared ? p.cleared.get(c) : (c.unCapabilities & GRIPS ? 0n : GRIPS);
-      if (bits) c.unCapabilities |= bits;
+      const b = p.cleared ? p.cleared.get(c) : (c.unCapabilities & GRIPS ? 0n : GRIPS);
+      if (b) c.unCapabilities |= b;
     }
   }
   delete window.__allyCompanionLayout;
@@ -221,8 +257,8 @@ export function revertLayoutPatch(): boolean {
 // ---- keeping the UI half in step with the toggle -------------------------------------
 let syncing = false;
 let again = false;
-let lastWant: boolean | null = null;
-let failed = false; // a failed attempt is not retried until the wanted state flips
+let lastWant: string | null = null;
+let failed = false; // a failed attempt is not retried until the wanted state or the rear buttons change
 
 /** Apply or revert to match the fix's enabled flag in the store; report the outcome to the backend. */
 export async function syncLayoutPatch(): Promise<void> {
@@ -237,14 +273,17 @@ export async function syncLayoutPatch(): Promise<void> {
       const st = store.get()?.modules.gamepad_layout;
       if (!st) continue;
       const want = st.enabled && st.supported && st.state !== "blocked";
-      const have = !!window.__allyCompanionLayout;
-      if (want !== lastWant) {
-        lastWant = want;
+      const rear: string[] | null = Array.isArray(st.details.rear?.used) ? st.details.rear!.used : null;
+      const p = window.__allyCompanionLayout;
+      const current = !!p && p.v === VERSION && p.rearKey === rearKeyOf(rear);
+      const wanted = want ? rearKeyOf(rear) : "off";
+      if (wanted !== lastWant) {
+        lastWant = wanted;
         failed = false;
       }
-      if (want === have || failed) continue;
+      if ((want ? current : !p) || failed) continue;
       if (want) {
-        const result = applyLayoutPatch();
+        const result = applyLayoutPatch(rear);
         failed = !result.ok;
         console.log("[Ally Companion] gamepad layout UI patch", result);
         await reportGamepadLayoutUi(result);

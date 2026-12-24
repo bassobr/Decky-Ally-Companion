@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.2 (2026-12-24)
+
+- Gamepad layout: the fix hid the wrong rear buttons on the ROG Xbox Ally X. It always kept L4/R4
+  and hid L5/R5, but InputPlumber 0.78 (SteamOS 3.9) sends the Xbox Ally X's rear buttons to the
+  Deck's L5/R5, so Steam showed only the two unused buttons. Which rear buttons are reached now comes
+  from InputPlumber's own capability map for the device (L5/R5 on the Xbox Ally X with InputPlumber
+  0.78, L4/R4 on the ROG Ally X; InputPlumber 0.79 moves the Xbox Ally X to L4/R4 and puts the
+  Armoury Crate key's long press on L5), and only the others are hidden. The Controller page shows
+  which rear buttons Steam keeps.
+
 ## 0.6.1 (2026-12-23)
 
 - Speaker DSP: the converter (speaker-tuning-to-easyeffects) is updated to v2026.11.1 (f37f847),

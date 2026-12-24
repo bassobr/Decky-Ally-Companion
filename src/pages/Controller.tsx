@@ -108,12 +108,23 @@ function Gyro({ m }: { m: ModuleStatus<GyroDetails> }) {
   );
 }
 
+const REAR_LABELS: Record<string, string> = { LeftGrip_Upper: "L4", RightGrip_Upper: "R4", LeftGrip: "L5", RightGrip: "R5" };
+
 function Layout({ m }: { m: ModuleStatus<GamepadLayoutDetails> }) {
+  const rear = m.details.rear;
+  const kept = rear?.used ? rear.used.map((id) => REAR_LABELS[id] ?? id).sort().join(", ") : null;
   return (
     <DialogControlsSection>
       <DialogControlsSectionHeader>Steam Input layout</DialogControlsSectionHeader>
+      {isActive(m) && m.enabled && rear && (
+        <Field focusable label="Rear buttons in Steam" description={kept
+          ? `InputPlumber sends the Ally's rear buttons to ${kept} (capability map ${rear.map}); the others are hidden.`
+          : `Left as Steam shows them: ${rear.error ?? "InputPlumber's mapping is unknown"}.`}>
+          {kept ?? "all four"}
+        </Field>
+      )}
       <ModuleToggle m={m} label="Hide inputs the Ally does not have"
-        description="Trackpads, touch-sensitive sticks and the lower pair of rear buttons disappear from Steam's controller settings."
+        description="Trackpads, touch-sensitive sticks and the two of Steam's four rear buttons that the Ally's rear buttons do not reach disappear from Steam's controller settings."
         onChange={(on) => void mod.enable("gamepad_layout", on)} />
     </DialogControlsSection>
   );

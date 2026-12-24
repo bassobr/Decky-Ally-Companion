@@ -83,7 +83,11 @@ export interface VibrationDetails {
   mirrorTriggers: boolean; mirrorSupported: boolean; hw: number[] | null; ffFilter: string; ffError: string;
 }
 export interface GyroDetails { mode: "simple" | "complex" | "deck"; override: string; steamCfgPresent: boolean; targets: string[]; deckUhid: boolean }
-export interface GamepadLayoutDetails { ui: UiPatchResult | null }
+export interface GamepadLayoutDetails {
+  ui: UiPatchResult | null;
+  /** Steam's rear-button entries InputPlumber reaches on this device (L4/R4: *_Upper, L5/R5: LeftGrip/RightGrip). */
+  rear: { used: string[] | null; map?: string; file?: string; error?: string };
+}
 export interface CpuBoostDetails {
   boost: string | null; capSlips: boolean; refreshOnCharger: boolean; overCapCores: number; policies: number; kicks: number;
   lastKick: string; override: boolean | null; watching: boolean;
@@ -170,6 +174,8 @@ export interface UiPatchResult {
   wrapped?: string[];
   caps?: string[];
   art?: string;
+  /** The rear-button entries kept (the rest hidden); null: none hidden, InputPlumber's map unknown. */
+  rear?: string[] | null;
 }
 
 export interface LiveValues {

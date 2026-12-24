@@ -3,10 +3,17 @@
 Ported from the Gamepad Layout Fix of Ally Fix (https://github.com/lonsdaleite/Ally-Fix, MIT).
 
 Steam shows trackpads, touch-sensitive sticks and four rear buttons for the Ally: InputPlumber presents
-both models with the same product id, and Steam gives that controller a fixed capability mask. The fix
-lives in Steam's UI (src/layoutPatch.ts): it clears TRACKPAD, CAPJOYSTICK and GRIPS on the controller
-objects the UI reads and edits the button metadata so the upper rear pair stays, then reports the
-result here. It takes effect at once and fails towards stock; nothing needs a Steam restart.
+both models as a Steam Deck controller, and Steam gives it the Deck's capability mask. The fix lives in
+Steam's UI (src/layoutPatch.ts): it clears TRACKPAD and CAPJOYSTICK on the controller objects the UI
+reads and hides the rear-button entries nothing reaches, then reports the result here. It takes
+effect at once and fails towards stock; nothing needs a Steam restart.
+
+Which of the Deck's four rear buttons the Ally's two reach is InputPlumber's choice, per model and
+version: its capability map sends them to LeftPaddle1/RightPaddle1 (Steam's L4/R4) on the ROG Ally X
+and to LeftPaddle2/RightPaddle2 (L5/R5) on the ROG Xbox Ally X with InputPlumber 0.78, while 0.79
+moved the Xbox Ally X to Paddle1 and put the Armoury Crate key's long press on LeftPaddle2.
+`rear_inputs()` reads the map InputPlumber uses for this device, so the UI keeps exactly the
+entries that something reaches.
 
 Up to 0.5.x a native half cleared TRACKPAD and CAPJOYSTICK in the 32-bit steamclient.so through an
 LD_PRELOAD shim, set up by a drop-in of steam-launcher.service. Steam's 64-bit client (stable since
@@ -17,16 +24,96 @@ removed here (LEFTOVERS).
 from __future__ import annotations
 
 import asyncio
+import glob
 import os
-from typing import Any, Dict, List, Optional, Tuple
+import re
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .. import device, paths, steam, userfs
 from ..log import logger
 from ..module import Module
+from . import gyro
 
 # Ally Fix's layout; removed when this module takes over.
 LEGACY_DROPIN_NAME = "zz-ally-fix-gamepad-layout.conf"
 LEGACY_LIB_DIRNAME = "ally-fix"
+
+# InputPlumber reads its own capability maps after the stock ones; a map in /etc wins.
+CAPABILITY_MAP_DIRS = ("/etc/inputplumber/capability_maps.d", "/usr/share/inputplumber/capability_maps")
+# InputPlumber's Steam Deck target button -> Steam's rear-button entry (L4/R4 upper, L5/R5 lower)
+PADDLE_ENTRIES = {"LeftPaddle1": "LeftGrip_Upper", "RightPaddle1": "RightGrip_Upper",
+                  "LeftPaddle2": "LeftGrip", "RightPaddle2": "RightGrip"}
+_MAP_ID = re.compile(r"^capability_map_id:[ \t]*['\"]?([\w.-]+)", re.M)
+_REAR_CACHE: Dict[str, Any] = {"key": None, "value": None}
+
+
+def target_buttons(text: str) -> Set[str]:
+    """Buttons a capability map sends events to: every `button:` inside a `target_event:` block (the
+    source side of a mapping may name buttons too)."""
+    found: Set[str] = set()
+    target_indent: Optional[int] = None
+    for line in text.splitlines():
+        stripped = line.split("#", 1)[0].rstrip()
+        if not stripped.strip():
+            continue
+        indent = len(stripped) - len(stripped.lstrip(" -"))
+        key = stripped.strip(" -")
+        if target_indent is not None and indent <= target_indent:
+            target_indent = None
+        if key.startswith("target_event:"):
+            target_indent = indent
+        elif target_indent is not None and key.startswith("button:"):
+            found.add(key.split(":", 1)[1].strip().strip("'\""))
+    return found
+
+
+def _read(path: str) -> Optional[str]:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read(1 << 20)
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _mtimes(*paths_: str) -> Tuple:
+    out = []
+    for p in paths_:
+        try:
+            out.append(os.stat(p).st_mtime_ns)
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
+def rear_inputs() -> Dict[str, Any]:
+    """Steam's rear-button entries something reaches through InputPlumber on this device:
+    {"used": [...], "map": id, "file": path}, or {"used": None, "error": ...} when unknown."""
+    device_file = gyro.override_path() if os.path.exists(gyro.override_path()) else gyro.stock_path()
+    key = (device_file, _mtimes(device_file, *CAPABILITY_MAP_DIRS))
+    if _REAR_CACHE["key"] == key:
+        return dict(_REAR_CACHE["value"])
+    value = _rear_inputs(device_file)
+    _REAR_CACHE.update(key=key, value=value)
+    return dict(value)
+
+
+def _rear_inputs(device_file: str) -> Dict[str, Any]:
+    if not gyro.config_file():
+        return {"used": None, "error": "no InputPlumber config known for this board"}
+    text = _read(device_file)
+    m = _MAP_ID.search(text or "")
+    if not m:
+        return {"used": None, "error": f"no capability_map_id in {device_file}"}
+    map_id = m.group(1)
+    id_line = re.compile(rf"^id:[ \t]*['\"]?{re.escape(map_id)}['\"]?[ \t]*$", re.M)
+    for d in CAPABILITY_MAP_DIRS:
+        for path in sorted(glob.glob(os.path.join(d, "*.yaml"))):
+            body = _read(path)
+            if body and id_line.search(body):
+                buttons = target_buttons(body)
+                used = sorted(PADDLE_ENTRIES[b] for b in buttons if b in PADDLE_ENTRIES)
+                return {"used": used, "map": map_id, "file": path}
+    return {"used": None, "error": f"capability map {map_id} not found"}
 
 
 def own_dropin() -> str:
@@ -70,7 +157,7 @@ class GamepadLayout(Module):
         return bool(self.ui_result and self.ui_result.get("ok"))
 
     def details(self) -> Dict[str, Any]:
-        return {"ui": self.ui_result}
+        return {"ui": self.ui_result, "rear": rear_inputs()}
 
     def refine(self, state: str, message: str, details: Dict[str, Any]) -> Tuple[str, str]:
         ui = self.ui_result
