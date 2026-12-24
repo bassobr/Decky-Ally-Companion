@@ -41,7 +41,7 @@ function Emulation({ m }: { m: ModuleStatus<EmulationDetails> }) {
         <Field focusable label={`${game ? appName(game) : "The running game"} uses ${emulationLabel(d.override)}`}
           description="Change it under Game profiles. The setting above applies to everything else." />
       )}
-      {m.state === "error" && <Field focusable label="Switching failed" description={m.message} />}
+      {m.state === "error" && <Field focusable label="Not working" description={m.message} />}
       {m.state === "info" && m.message.startsWith("Switching") && <Field focusable label={m.message} />}
     </DialogControlsSection>
   );
