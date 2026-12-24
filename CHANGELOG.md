@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.0 (2026-12-24)
+
+- Controller emulation, as Handheld Daemon offers it: the Controller page picks which controller the
+  Ally presents to Steam and to games. Steam Deck (the default SteamOS sets up), Xbox Elite, Xbox,
+  DualSense Edge or Steam Controller (InputPlumber's HORIPAD Steam). Xbox Elite gives Xbox button
+  prompts in games that draw blanks for the Steam Deck controller; DualSense Edge and Steam
+  Controller keep the gyro. A game profile can pick a type for one game, and the Quick Access panel
+  sets it for the running game (or globally when none runs). The plugin switches InputPlumber's
+  target device over D-Bus and sets it again when steamos-manager turns a re-created device back
+  into a Steam Deck controller (resume, controller reconnect, InputPlumber restart). In Steam Deck
+  mode it writes nothing. Handheld Daemon blocks the feature while installed.
+- Gamepad layout: the fix pauses while another controller type is active, because it only fits the
+  Steam Deck controller's layout.
+
 ## 0.6.2 (2026-12-24)
 
 - Gamepad layout: the fix hid the wrong rear buttons on the ROG Xbox Ally X. It always kept L4/R4

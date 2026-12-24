@@ -31,7 +31,7 @@ COVERS: Dict[str, List[str]] = {
     "Ally DSP": ["audio"],
     # several areas
     "ORIGAMI": ["cpu_boost", "fan", "lighting", "vibration", "gyro", "audio", "profiles.performance"],
-    "Handheld Daemon": ["lighting", "vibration", "gyro", "gamepad_layout", "cpu_boost", "fan",
+    "Handheld Daemon": ["emulation", "lighting", "vibration", "gyro", "gamepad_layout", "cpu_boost", "fan",
                         "battery.charge_limit", "profiles.performance"],
     "Ally Center": ["lighting", "cpu_boost", "fan", "battery.charge_limit", "battery.mcu_powersave",
                     "profiles.performance"],

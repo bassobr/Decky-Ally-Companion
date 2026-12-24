@@ -6,8 +6,8 @@ import pytest
 
 from allycompanion import conflicts, migrate, paths, util
 from allycompanion.module import Context
-from allycompanion.modules import (MODULES, battery, cpu_boost, fan, gamepad_layout, gyro, headphones, lighting, mic, news,
-                                   profiles, vibration)
+from allycompanion.modules import (MODULES, battery, cpu_boost, emulation, fan, gamepad_layout, gyro, headphones, lighting,
+                                   mic, news, profiles, vibration)
 from allycompanion.registry import Registry
 
 STOCK = """name: ASUS ROG Xbox Ally
@@ -52,8 +52,8 @@ def _module(cls, cfg=None):
 
 def test_all_modules_have_unique_ids_and_json_defaults():
     reg = Registry(MODULES)
-    assert list(reg.modules) == ["audio", "mic", "headphones", "vibration", "gyro", "gamepad_layout", "cpu_boost", "fan", "battery", "lighting",
-                                 "profiles", "news"]
+    assert list(reg.modules) == ["audio", "mic", "headphones", "emulation", "vibration", "gyro", "gamepad_layout", "cpu_boost", "fan",
+                                 "battery", "lighting", "profiles", "news"]
     json.dumps(reg.defaults())  # defaults must be JSON-serialisable
 
 
@@ -667,3 +667,117 @@ def test_unknown_mapping_hides_no_rear_button(tmp_path, monkeypatch):
     monkeypatch.setattr(gyro, "config_file", lambda: None)
     gamepad_layout._REAR_CACHE.update(key=None, value=None)
     assert gamepad_layout.rear_inputs()["used"] is None
+
+
+# ------------------------------------------------------------------ controller emulation
+
+class _InputPlumber:
+    """InputPlumber's D-Bus API as the emulation module uses it."""
+
+    def __init__(self, targets, name="ASUS ROG Xbox Ally"):
+        self.targets = list(targets)
+        self.name = name
+        self.calls = []
+
+    def install(self, monkeypatch):
+        dev = "/org/shadowblip/InputPlumber/CompositeDevice0"
+        ext = "/org/shadowblip/InputPlumber/CompositeDevice1"
+        monkeypatch.setattr(emulation.dbus, "tree", lambda svc: ["/org/shadowblip/InputPlumber", ext, dev])
+
+        def prop(svc, path, iface, name, **kw):
+            if path == ext and name == "Name":
+                return "Microsoft X-Box 360 pad"  # an external controller: never touched
+            if path == dev and name == "Name":
+                return self.name
+            if path == dev and name == "TargetDevices":
+                return [f"{dev}/target{i}" for i in range(len(self.targets))]
+            if name == "DeviceType":
+                return self.targets[int(path.rsplit("target", 1)[1])]
+            return None
+
+        def call(svc, path, iface, method, sig, *args, **kw):
+            assert path == dev and method == "SetTargetDevices" and sig == "as" and args[0] == len(args) - 1
+            self.calls.append(list(args[1:]))
+            self.targets = list(args[1:])
+
+        monkeypatch.setattr(emulation.dbus, "try_get_property", prop)
+        monkeypatch.setattr(emulation.dbus, "call", call)
+        return dev
+
+
+def _emulation(monkeypatch, cfg=None, targets=("deck-uhid",)):
+    ip = _InputPlumber(targets)
+    ip.install(monkeypatch)
+    m = _module(emulation.Emulation, cfg)
+    m.supported = lambda: (True, "")
+    return m, ip
+
+
+def test_deck_mode_never_writes(monkeypatch):
+    m, ip = _emulation(monkeypatch)
+    asyncio.run(m.apply())
+    assert ip.calls == [] and m.cfg["applied"] is None  # the Deck default is steamos-manager's
+
+
+def test_a_mode_is_set_and_set_again_after_steamos_manager(monkeypatch):
+    m, ip = _emulation(monkeypatch, {"mode": "xbox-elite"})
+    asyncio.run(m.apply())
+    assert ip.calls == [["xbox-elite", "mouse", "keyboard"]] and m.cfg["applied"] == ["xbox-elite", "mouse", "keyboard"]
+    asyncio.run(m.apply())
+    assert len(ip.calls) == 1  # already in place: nothing written
+    ip.targets = ["deck-uhid"]  # the device was re-created and steamos-manager made it a Deck again
+    asyncio.run(m.apply())
+    assert ip.calls[-1] == ["xbox-elite", "mouse", "keyboard"]
+    asyncio.run(m.change_options({"mode": "deck"}))  # back to the Deck: once, because this module changed it
+    assert ip.calls[-1] == ["deck-uhid"] and m.cfg["applied"] is None
+    asyncio.run(m.apply())
+    assert len(ip.calls) == 3  # in Deck mode with nothing of its own left: no more writes
+
+
+def test_a_game_profile_switches_for_one_game(monkeypatch):
+    m, ip = _emulation(monkeypatch)
+    asyncio.run(m.set_override({"mode": "dualsense-edge"}))
+    assert ip.calls == [["ds5-edge", "mouse", "keyboard"]] and m.effective == "dualsense-edge"
+    asyncio.run(m.set_override(None))  # the game ended
+    assert ip.calls[-1] == ["deck-uhid"] and m.effective == "deck"
+
+
+def test_emulation_leaves_other_controllers_and_restores_on_uninstall(monkeypatch):
+    m, ip = _emulation(monkeypatch, {"mode": "steam-controller"})
+    asyncio.run(m.apply())
+    assert ip.calls == [["hori-steam", "mouse", "keyboard"]]
+    asyncio.run(m.uninstall())
+    assert ip.calls[-1] == ["deck-uhid"]
+    ip2 = _InputPlumber(["xbox-elite"], name="Some other pad")
+    ip2.install(monkeypatch)
+    m2 = _module(emulation.Emulation, {"mode": "xbox"})
+    asyncio.run(m2.apply())
+    assert ip2.calls == []  # no InputPlumber device of the built-in controller: nothing touched
+
+
+def test_profiles_check_the_controller_part():
+    assert profiles.clean_part("controller", {"mode": "xbox-elite"}) == {"mode": "xbox-elite"}
+    assert profiles.clean_part("controller", {"mode": "joycons"}) is None
+    assert "controller" in profiles.PARTS and profiles.OVERRIDES["controller"] == "emulation"
+
+
+def test_emulation_status_names_the_controller(monkeypatch):
+    m, ip = _emulation(monkeypatch, {"mode": "xbox-elite"})
+    d = m.details()
+    assert m.refine("info", "", d) == ("info", "Switching to Xbox Elite…")  # still the Deck target
+    asyncio.run(m.apply())
+    assert m.refine("info", "", m.details()) == ("info", "Xbox Elite controller")
+    asyncio.run(m.set_override({"mode": "xbox"}))
+    assert m.refine("info", "", m.details()) == ("info", "Xbox controller for the running game")
+    assert m.refine("error", "busctl failed", m.details()) == ("error", "busctl failed")
+    asyncio.run(m.set_override({"mode": "steam-controller"}))
+    assert m.refine("info", "", m.details()) == ("info", "Steam Controller for the running game")
+
+
+def test_layout_shows_the_pause_for_another_controller_type():
+    m = _module(gamepad_layout.GamepadLayout, {"enabled": True})
+    asyncio.run(m.report_ui({"ok": True, "paused": "xbox-elite"}))
+    state, msg = m.refine("applied", "", {})
+    assert state == "info" and "Xbox Elite" in msg
+    asyncio.run(m.report_ui({"ok": True}))
+    assert m.refine("applied", "", {}) == ("applied", "")

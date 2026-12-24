@@ -83,6 +83,13 @@ export interface VibrationDetails {
   mirrorTriggers: boolean; mirrorSupported: boolean; hw: number[] | null; ffFilter: string; ffError: string;
 }
 export interface GyroDetails { mode: "simple" | "complex" | "deck"; override: string; steamCfgPresent: boolean; targets: string[]; deckUhid: boolean }
+export type EmulationMode = "deck" | "xbox-elite" | "xbox" | "dualsense-edge" | "steam-controller";
+export interface EmulationDetails {
+  /** global mode; override: a game profile's; effective: the one in force */
+  mode: EmulationMode; override: EmulationMode | null; effective: EmulationMode;
+  /** InputPlumber's target devices now, and those the effective mode wants */
+  targets: string[]; wanted: string[]; device: string | null; last: string; modes: EmulationMode[];
+}
 export interface GamepadLayoutDetails {
   ui: UiPatchResult | null;
   /** Steam's rear-button entries InputPlumber reaches on this device (L4/R4: *_Upper, L5/R5: LeftGrip/RightGrip). */
@@ -109,7 +116,7 @@ export interface LightingDetails extends LightingValues {
   enabled: boolean; shown: string; override: boolean; brightnessRaw: number | null; intensity: string | null;
 }
 export interface GameProfile {
-  name?: string; lighting?: Partial<LightingValues>; vibration?: { left: number; right: number };
+  name?: string; controller?: { mode: EmulationMode }; lighting?: Partial<LightingValues>; vibration?: { left: number; right: number };
   cpuBoost?: { boost: boolean }; fan?: { curve: FanCurve }; performance?: { profile: string };
 }
 export interface ProfilesDetails {
@@ -125,8 +132,8 @@ export interface NewsDetails {
 }
 
 export interface ModuleDetails {
-  audio: AudioDetails; mic: MicDetails; headphones: HeadphonesDetails; vibration: VibrationDetails; gyro: GyroDetails;
-  gamepad_layout: GamepadLayoutDetails; cpu_boost: CpuBoostDetails; fan: FanDetails; battery: BatteryDetails;
+  audio: AudioDetails; mic: MicDetails; headphones: HeadphonesDetails; emulation: EmulationDetails; vibration: VibrationDetails;
+  gyro: GyroDetails; gamepad_layout: GamepadLayoutDetails; cpu_boost: CpuBoostDetails; fan: FanDetails; battery: BatteryDetails;
   lighting: LightingDetails; profiles: ProfilesDetails; news: NewsDetails;
 }
 export type ModuleId = keyof ModuleDetails;
@@ -176,6 +183,8 @@ export interface UiPatchResult {
   art?: string;
   /** The rear-button entries kept (the rest hidden); null: none hidden, InputPlumber's map unknown. */
   rear?: string[] | null;
+  /** Not applied because Steam sees another controller type (controller emulation). */
+  paused?: string;
 }
 
 export interface LiveValues {

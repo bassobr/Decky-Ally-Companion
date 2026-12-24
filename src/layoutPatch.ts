@@ -272,14 +272,24 @@ export async function syncLayoutPatch(): Promise<void> {
       again = false;
       const st = store.get()?.modules.gamepad_layout;
       if (!st) continue;
-      const want = st.enabled && st.supported && st.state !== "blocked";
+      const on = st.enabled && st.supported && st.state !== "blocked";
+      // only for the Steam Deck controller: the other emulated types have their own rear buttons in Steam's table
+      const emulated = store.get()?.modules.emulation?.details.effective;
+      const paused = on && emulated && emulated !== "deck" ? emulated : null;
+      const want = on && !paused;
       const rear: string[] | null = Array.isArray(st.details.rear?.used) ? st.details.rear!.used : null;
       const p = window.__allyCompanionLayout;
       const current = !!p && p.v === VERSION && p.rearKey === rearKeyOf(rear);
-      const wanted = want ? rearKeyOf(rear) : "off";
+      const wanted = want ? rearKeyOf(rear) : paused ? `paused:${paused}` : "off";
       if (wanted !== lastWant) {
         lastWant = wanted;
         failed = false;
+      }
+      if (paused) {
+        // reverted in Steam's memory; the backend shows why (reported once: its answer changes the store)
+        const reverted = revertLayoutPatch();
+        if (reverted || st.details.ui?.paused !== paused) await reportGamepadLayoutUi({ ok: true, paused });
+        continue;
       }
       if ((want ? current : !p) || failed) continue;
       if (want) {

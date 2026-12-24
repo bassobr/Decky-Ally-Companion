@@ -5,6 +5,7 @@ import { appName } from "../appWatcher";
 import { installUpdate } from "../backend";
 import { useDebounced } from "../hooks/useDebounced";
 import { openPage } from "../navigation";
+import { EMULATION_MODES, emulationLabel } from "../emulationModes";
 import { warnings } from "../status";
 import { restartSteam } from "../steamRestart";
 import { mod, usePluginState } from "../store";
@@ -71,6 +72,34 @@ function Sound() {
     <PanelSectionRow>
       <DropdownItem label={appId ? `Sound: ${appName(appId)}` : "Sound"} rgOptions={options} selectedOption={selected}
         onChange={(o) => void pick(o.data)} />
+    </PanelSectionRow>
+  );
+}
+
+/** Controller type for what is running now: the game's own (a game profile) or the global one. */
+function Controller() {
+  const s = usePluginState().state;
+  const m = s?.modules.emulation;
+  if (!m || !m.supported || m.blockedBy) return null;
+  const appId: string | null = s?.modules.profiles?.details.runningApp ?? null;
+  const own = appId ? s?.modules.profiles?.details.apps?.[appId]?.controller?.mode : undefined;
+  const DEFAULT = "__default";
+  const options = [
+    ...(appId ? [{ data: DEFAULT, label: `Default (${emulationLabel(m.details.mode)})` }] : []),
+    ...EMULATION_MODES.map((x) => ({ data: x.data, label: x.label })),
+  ];
+  const selected = appId ? (own ?? DEFAULT) : m.details.mode;
+  const pick = (v: string) => {
+    if (appId) {
+      return void mod.action("profiles", "set_app", { appId, part: "controller", values: v === DEFAULT ? null : { mode: v },
+        name: appName(appId) });
+    }
+    return void mod.options("emulation", { mode: v });
+  };
+  return (
+    <PanelSectionRow>
+      <DropdownItem layout="below" label={appId ? `Controller: ${appName(appId)}` : "Controller"} rgOptions={options}
+        selectedOption={selected} onChange={(o) => pick(o.data)} />
     </PanelSectionRow>
   );
 }
@@ -155,6 +184,7 @@ export function QuickAccess() {
         </PanelSectionRow>
       )}
       <Sound />
+      <Controller />
       <LightBrightness />
       {state.update.updateAvailable && state.update.latestVersion && (
         <PanelSectionRow>

@@ -32,7 +32,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from .. import device, paths, steam, userfs
 from ..log import logger
 from ..module import Module
-from . import gyro
+from . import emulation, gyro
 
 # Ally Fix's layout; removed when this module takes over.
 LEGACY_DROPIN_NAME = "zz-ally-fix-gamepad-layout.conf"
@@ -165,6 +165,8 @@ class GamepadLayout(Module):
             return state, message
         if ui is None:
             return "not_applied", "Waiting for Steam's interface"
+        if ui.get("paused"):  # the frontend reverts it while Steam sees another controller type
+            return "info", f"Paused while Steam sees the {emulation.kind(str(ui['paused']))}; it fits only the Steam Deck controller"
         if not ui.get("ok"):
             return "error", f"UI patch failed: {ui.get('error') or ui.get('stage') or 'unknown'}"
         if ui.get("art") not in (None, "ok"):

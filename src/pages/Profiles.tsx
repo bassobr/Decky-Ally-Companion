@@ -8,6 +8,7 @@ import { confirm } from "../steamRestart";
 import { mod, usePluginState } from "../store";
 import type { AudioDetails, GameProfile, PerAppPreset } from "../types";
 import { presetLabel } from "./Audio";
+import { EMULATION_MODES, emulationLabel } from "../emulationModes";
 import { MODES, pickColor, Swatch } from "./Lighting";
 
 const LIGHT_MODES = MODES.filter((m) => m.data !== "battery");
@@ -15,6 +16,7 @@ const LIGHT_MODES = MODES.filter((m) => m.data !== "battery");
 /** "sound Movie · Warm · light static #00ff00 · vibration 30 %" */
 function summary(e: GameProfile | undefined, audioEntry: PerAppPreset | undefined, audioDetails: Partial<AudioDetails>): string {
   const parts: string[] = [];
+  if (e?.controller) parts.push(emulationLabel(e.controller.mode));
   if (audioEntry) parts.push(`sound ${presetLabel(audioDetails, audioEntry)}`);
   if (e?.lighting) parts.push(`light ${e.lighting.mode}${e.lighting.color ? ` ${e.lighting.color}` : ""}`);
   if (e?.vibration) parts.push(`vibration ${e.vibration.left} %`);
@@ -76,6 +78,7 @@ function ThisGame({ appId }: { appId: string }) {
   const prof = s?.modules.profiles;
   const light = s?.modules.lighting;
   const vib = s?.modules.vibration;
+  const emu = s?.modules.emulation;
   const entry: GameProfile = prof?.details.apps?.[appId] ?? {};
   const name = appName(appId);
   const set = (part: string, values: unknown) => void mod.action("profiles", "set_app", { appId, part, values, name });
@@ -94,6 +97,14 @@ function ThisGame({ appId }: { appId: string }) {
   return (
     <DialogControlsSection>
       <DialogControlsSectionHeader>{`This game: ${name}`}</DialogControlsSectionHeader>
+      {emu && emu.supported && emu.blockedBy && <TakenField label="Controller type" by={emu.blockedBy} />}
+      {emu && emu.supported && !emu.blockedBy && (
+        <DropdownItem label="Controller type" selectedOption={entry.controller?.mode ?? "default"}
+          description={entry.controller ? "Restart the game if it still shows the old button prompts." : undefined}
+          rgOptions={[{ data: "default", label: `As set on the Controller page (${emulationLabel(emu.details.mode)})` },
+            ...EMULATION_MODES.map((x) => ({ data: x.data, label: x.label }))]}
+          onChange={(o) => set("controller", o.data === "default" ? null : { mode: o.data })} />
+      )}
       {light && isActive(light) && (
         <>
           <ToggleField label="Own lighting" checked={!!l} description={!light.enabled ? "Lighting control is off on the Lighting page." : undefined}
@@ -151,7 +162,7 @@ export function Profiles() {
       {appId ? <ThisGame appId={appId} /> : (
         <DialogControlsSection>
           <Field focusable label="No game is running"
-            description="Start a game and open this page to give it its own lighting, vibration, performance profile, CPU boost and fan curve." />
+            description="Start a game and open this page to give it its own controller type, lighting, vibration, performance profile, CPU boost and fan curve." />
         </DialogControlsSection>
       )}
       <DialogControlsSection>

@@ -2,14 +2,15 @@
 
 Ally Companion is a Decky Loader plugin with a Python backend (`py_modules/allycompanion`, plus the
 speaker DSP in `py_modules/allydsp`) and a React frontend (`src/`). It does for SteamOS what
-Handheld Daemon does elsewhere, but it does not emulate a controller: InputPlumber does that on
+Handheld Daemon does elsewhere, but it does not emulate a controller itself: InputPlumber does that on
 SteamOS (and on Bazzite since Bazzite 44), and steamos-manager does power management. The plugin
-builds on those two services and on the ASUS kernel drivers.
+builds on those two services and on the ASUS kernel drivers; its controller emulation only picks
+InputPlumber's target device.
 
 ```
 Decky Loader ── backend "Ally Companion" (root, flag "root")
                  ├─ registry     modules, other plugins (conflicts.py), lifecycle fan-out
-                 ├─ modules      audio, vibration, gyro, gamepad_layout, cpu_boost, fan, battery,
+                 ├─ modules      audio, emulation, vibration, gyro, gamepad_layout, cpu_boost, fan, battery,
                  │               lighting, profiles, news
                  ├─ resume       suspend detection (CLOCK_BOOTTIME − CLOCK_MONOTONIC)
                  ├─ uevent       netlink kobject uevents (charger, hid re-enumeration)
@@ -57,6 +58,7 @@ modules through four calls: `get_state`, `set_module_enabled`, `set_module_optio
 | audio | Ally DSP | `~/homebrew/data/Ally Companion/audio` (`settings.json` written by the backend, `setup.json` by the worker), `~/.config/systemd/user/ally-companion-dsp.service` |
 | mic | new | `audio/mic.conf`, `ally-companion-mic.service`: RNNoise (NoiseTorch's `nt-filter` LADSPA build that SteamOS ships) in its own PipeWire process; the cleaned source has session priority 2500, above Valve's loopback source (2010), so it becomes the default |
 | headphones | new | `audio/hp.conf`, `ally-companion-hp.service`: AutoEQ ParametricEQ as built-in biquads (bounded, preamp so the summed response stays at or below 0 dB), smart filter on the headphone sink; runs only while the headphone route (wired) or the chosen sink (Bluetooth, USB) is in use |
+| emulation | Handheld Daemon (idea) | InputPlumber `CompositeDevice.SetTargetDevices` of the built-in controller's device (see Controller emulation) |
 | vibration | Ally Fix | MCU `5A D1 06` / `5A D1 1F`, `vibration_intensity`, HID-BPF on the gamepad interface |
 | gyro | Ally Fix | `/etc/inputplumber/devices.d/50-rog_xbox_ally.yaml`, Steam's `steam_dev.cfg` (complex mode) |
 | gamepad_layout | Ally Fix | Steam's UI in memory (`src/layoutPatch.ts`: button table, controller store); removes the 0.5.x shim files (`~/.local/lib/ally-companion/`, drop-in `zz-ally-companion-gamepad-layout.conf` of steam-launcher.service) |
@@ -64,8 +66,34 @@ modules through four calls: `get_state`, `set_module_enabled`, `set_module_optio
 | fan | Ally Fix + new | `asus_custom_fan_curve` hwmon (`pwm*_enable`, auto points); from 85 °C on never below the factory curve of the active profile, read from the EC with `pwm_enable=3` |
 | battery | new | steamos-manager `BatteryChargeLimit1` (read; written only for "charge to 100 % once", the limit itself is Steam's setting), asus-armoury `mcu_powersave`, `boot_sound` |
 | lighting | new | `ally:rgb:joystick_rings` LED class, MCU `5A B3/B4/B5/BA` effects |
-| profiles | new | overrides of lighting, vibration, CPU boost and fan while a game runs; the performance profile through steamos-manager (Steam keeps one global platform profile; the one at game start is restored) |
+| profiles | new | overrides of controller emulation, lighting, vibration, CPU boost and fan while a game runs; the performance profile through steamos-manager (Steam keeps one global platform profile; the one at game start is restored) |
 | news | new | Steam news API, ASUS support API, `news/known-issues.json` of this repository |
+
+## Controller emulation
+
+InputPlumber presents the Ally's controller as a virtual one, its target device. The device configs
+of both Allys name `xbox-elite`, but steamos-manager (`src/inputplumber.rs`, `DeckService`) calls
+`SetTargetDevices(["deck-uhid"])` on every InputPlumber device when it appears (at its own start and
+on `InterfacesAdded`), unless the device already has exactly one `deck-uhid` target. It does not
+watch later changes: a target set over D-Bus holds until the device is created again (measured on
+the Xbox Ally X: 15 s and longer, also through Steam).
+
+| Mode | Targets (InputPlumber 0.78) | Steam sees | Rear buttons | Gyro | Quick Access |
+|---|---|---|---|---|---|
+| deck | `deck-uhid` | ROG Xbox Ally / ROG Ally X Controller | L4/R4 or L5/R5 | yes | own button |
+| xbox-elite | `xbox-elite`, mouse, keyboard | Xbox One Elite 2 Controller (045e:0b00) | Elite paddles | no | Xbox + A |
+| xbox | `xbox-series`, mouse, keyboard | Xbox Series X Controller | none | no | Xbox + A |
+| dualsense-edge | `ds5-edge`, mouse, keyboard | DualSense Edge (054c:0df2, HIDAPI) | Edge back buttons (aly2: paddles; aly1: Fn buttons) | yes | PS + A |
+| steam-controller | `hori-steam`, mouse, keyboard | Wireless HORIPAD For Steam (0f0d:01ab, HIDAPI) | L4/R4 or M1/M2 | yes | own button |
+
+The module finds the built-in controller's device by its name (`ASUS ROG ...`), so external
+controllers are never touched. It writes only when the mode is not Steam Deck, or once to go back to
+Steam Deck after it had switched away (`applied` in its settings; also on uninstall). It checks again
+2, 5 and 10 s after resume and after a `hid` bind uevent, and every 10 s while a mode other than
+Steam Deck is in force; after an InputPlumber restart the Elite target was back within 3 s. A game
+profile's `controller` part overrides the mode while that game runs. The gyro fix and the gamepad
+layout are made for `deck-uhid`: the gyro page says so when another target is active, and the
+layout patch is reverted in Steam's memory while the effective mode is not Steam Deck.
 
 ## Headphone jack
 

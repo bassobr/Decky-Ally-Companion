@@ -7,13 +7,45 @@ import { InfoField, isActive, ModuleToggle, partBlockedBy, TakenField } from "..
 import { useDebounced } from "../hooks/useDebounced";
 import { restartSteam, withSteamRestart } from "../steamRestart";
 import { mod, useModule } from "../store";
-import type { GamepadLayoutDetails, GyroDetails, ModuleStatus, VibrationDetails } from "../types";
+import { EMULATION_MODES, emulationKind, emulationLabel } from "../emulationModes";
+import type { EmulationDetails, GamepadLayoutDetails, GyroDetails, ModuleStatus, VibrationDetails } from "../types";
 
 const GYRO_MODES = [
   { data: "simple", label: "Simple", description: "Right in regular games. In Valve's Source games (Portal 2, Half-Life 2) Yaw and Roll stay swapped." },
   { data: "complex", label: "Complex", description: "Right everywhere. Steam restarts when this mode is switched on or off." },
   { data: "deck", label: "Deck emulation", description: "Right everywhere by presenting a generic controller to Steam. Layouts saved for the ROG Ally no longer apply." },
 ];
+
+function Emulation({ m }: { m: ModuleStatus<EmulationDetails> }) {
+  const d = m.details;
+  const game = useModule("profiles")?.details.runningApp ?? null;
+  if (m.state === "blocked" || !m.supported) {
+    return (
+      <DialogControlsSection>
+        <DialogControlsSectionHeader>Controller emulation</DialogControlsSectionHeader>
+        {m.blockedBy ? <TakenField label="Controller type" by={m.blockedBy} />
+          : <Field focusable label="Controller type" description={`Not available: ${m.message}`} />}
+      </DialogControlsSection>
+    );
+  }
+  const mode = d.mode ?? "deck";
+  const desc = EMULATION_MODES.find((x) => x.data === mode)?.description;
+  return (
+    <DialogControlsSection>
+      <DialogControlsSectionHeader>Controller emulation</DialogControlsSectionHeader>
+      <DropdownItem label="Controller type"
+        description={`${desc ?? ""} Steam keeps separate layouts for each type, and a running game may only notice the change after a restart.`}
+        rgOptions={EMULATION_MODES.map((x) => ({ data: x.data, label: x.label }))} selectedOption={mode}
+        onChange={(o) => void mod.options("emulation", { mode: o.data })} />
+      {d.override && (
+        <Field focusable label={`${game ? appName(game) : "The running game"} uses ${emulationLabel(d.override)}`}
+          description="Change it under Game profiles. The setting above applies to everything else." />
+      )}
+      {m.state === "error" && <Field focusable label="Switching failed" description={m.message} />}
+      {m.state === "info" && m.message.startsWith("Switching") && <Field focusable label={m.message} />}
+    </DialogControlsSection>
+  );
+}
 
 function Vibration({ m }: { m: ModuleStatus<VibrationDetails> }) {
   const d = m.details;
@@ -73,6 +105,7 @@ function Vibration({ m }: { m: ModuleStatus<VibrationDetails> }) {
 
 function Gyro({ m }: { m: ModuleStatus<GyroDetails> }) {
   const d = m.details;
+  const emulated = useModule("emulation")?.details.effective;
   const mode = d.mode ?? "simple";
   const needsRestart = (on: boolean, md: string) => (on && md === "complex") !== !!d.steamCfgPresent;
   const toggle = async (on: boolean) => {
@@ -101,9 +134,12 @@ function Gyro({ m }: { m: ModuleStatus<GyroDetails> }) {
           rgOptions={GYRO_MODES.map((x) => ({ data: x.data, label: x.label }))} selectedOption={mode}
           onChange={(o) => void setMode(o.data)} />
       )}
-      {isActive(m) && m.enabled && (d.targets?.length ?? 0) > 0 && !d.deckUhid && (
+      {isActive(m) && m.enabled && (d.targets?.length ?? 0) > 0 && !d.deckUhid && (emulated && emulated !== "deck" ? (
+        <Field focusable label="Made for the Steam Deck controller"
+          description={`Steam sees the ${emulationKind(emulated)} now. Turn the fix off if the gyro moves the wrong way there.`} />
+      ) : (
         <Field label="InputPlumber does not use the deck-uhid target" description={`Targets: ${(d.targets ?? []).join(", ")}. The fix assumes deck-uhid.`} focusable />
-      )}
+      ))}
     </DialogControlsSection>
   );
 }
@@ -112,11 +148,12 @@ const REAR_LABELS: Record<string, string> = { LeftGrip_Upper: "L4", RightGrip_Up
 
 function Layout({ m }: { m: ModuleStatus<GamepadLayoutDetails> }) {
   const rear = m.details.rear;
+  const paused = !!m.details.ui?.paused;
   const kept = rear?.used ? rear.used.map((id) => REAR_LABELS[id] ?? id).sort().join(", ") : null;
   return (
     <DialogControlsSection>
       <DialogControlsSectionHeader>Steam Input layout</DialogControlsSectionHeader>
-      {isActive(m) && m.enabled && rear && (
+      {isActive(m) && m.enabled && rear && !paused && (
         <Field focusable label="Rear buttons in Steam" description={kept
           ? `InputPlumber sends the Ally's rear buttons to ${kept} (capability map ${rear.map}); the others are hidden.`
           : `Left as Steam shows them: ${rear.error ?? "InputPlumber's mapping is unknown"}.`}>
@@ -126,6 +163,7 @@ function Layout({ m }: { m: ModuleStatus<GamepadLayoutDetails> }) {
       <ModuleToggle m={m} label="Hide inputs the Ally does not have"
         description="Trackpads, touch-sensitive sticks and the two of Steam's four rear buttons that the Ally's rear buttons do not reach disappear from Steam's controller settings."
         onChange={(on) => void mod.enable("gamepad_layout", on)} />
+
     </DialogControlsSection>
   );
 }
@@ -136,6 +174,7 @@ async function repair() {
 }
 
 export function Controller() {
+  const emu = useModule("emulation");
   const vib = useModule("vibration");
   const gyro = useModule("gyro");
   const layout = useModule("gamepad_layout");
@@ -149,6 +188,7 @@ export function Controller() {
           </ButtonItem>
         </DialogControlsSection>
       )}
+      {emu && <Emulation m={emu} />}
       {vib && <Vibration m={vib} />}
       {gyro && <Gyro m={gyro} />}
       {layout && <Layout m={layout} />}
