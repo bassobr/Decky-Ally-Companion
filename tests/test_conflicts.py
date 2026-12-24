@@ -312,3 +312,20 @@ def test_layout_release_keeps_ally_fix_drop_in(home, monkeypatch):
     asyncio.run(m.release("Ally Fix"))
     assert (d / gamepad_layout.LEGACY_DROPIN_NAME).exists()
     assert not (d / "zz-ally-companion-gamepad-layout.conf").exists() and reloads == [1]
+
+
+def test_handheld_daemon_keeps_the_controller_type(monkeypatch):
+    from allycompanion.modules import emulation
+    m = _module(emulation.Emulation, {"mode": "xbox-elite", "applied": ["xbox-elite", "mouse", "keyboard"]},
+                {"emulation": "Handheld Daemon"})
+    calls = []
+    monkeypatch.setattr(emulation, "composite_path", lambda: calls.append("lookup") or "/x")
+    monkeypatch.setattr(emulation, "set_targets", lambda p, t: calls.append(t))
+    m.supported = lambda: (True, "")
+    asyncio.run(m.reapply_if_enabled(force=True))
+    asyncio.run(m.apply())
+    asyncio.run(m.revert())
+    assert calls == []  # neither switched nor put back over Handheld Daemon's controller
+    assert conflicts.COVERS["Handheld Daemon"][0] == "emulation"
+    p = _module(profiles.Profiles, {}, {"emulation": "Handheld Daemon"})
+    assert p.part_blocked_by("controller") == "Handheld Daemon"

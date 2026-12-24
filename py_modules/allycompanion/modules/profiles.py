@@ -1,7 +1,8 @@
-"""Game profiles: per-game lighting, vibration strength, performance profile, CPU boost and fan curve.
+"""Game profiles: per-game controller emulation, lighting, vibration strength, performance profile, CPU
+boost and fan curve.
 
 Each entry holds optional parts. When the game starts, the parts go to the matching modules as
-overrides (lighting, vibration, cpu_boost, fan); when it ends, the overrides are cleared. The
+overrides (emulation, lighting, vibration, cpu_boost, fan); when it ends, the overrides are cleared. The
 performance profile is set through steamos-manager: Steam keeps a single global platform profile,
 so the one active at game start is restored when the game ends. Per-game speaker presets stay
 with the audio module (its perApp list), which the UI shows next to these. Every part is checked
@@ -21,16 +22,19 @@ from .. import conflicts, dbus
 from ..constants import STEAMOS_MANAGER_BUS, STEAMOS_MANAGER_PATH
 from ..log import logger
 from ..module import Module
+from .emulation import MODES as EMULATION_MODES
 from .fan import sanitize as sanitize_curve
 from .lighting import clean_values as clean_light
 from .vibration import clamp
 
 # part name -> module that takes it as an override
-OVERRIDES = {"lighting": "lighting", "vibration": "vibration", "cpuBoost": "cpu_boost", "fan": "fan"}
+OVERRIDES = {"controller": "emulation", "lighting": "lighting", "vibration": "vibration", "cpuBoost": "cpu_boost",
+             "fan": "fan"}
 PARTS = (*OVERRIDES, "performance")
 PERFORMANCE = "performance"  # the part another plugin may drive (conflicts.py)
 # part -> (module, part of it) another plugin may drive instead
-TARGETS = {"lighting": ("lighting", None), "vibration": ("vibration", "strength"), "cpuBoost": ("cpu_boost", None),
+TARGETS = {"controller": ("emulation", None), "lighting": ("lighting", None), "vibration": ("vibration", "strength"),
+           "cpuBoost": ("cpu_boost", None),
            "fan": ("fan", None), "performance": ("profiles", PERFORMANCE)}
 PERF_IFACE = f"{STEAMOS_MANAGER_BUS}.PerformanceProfile1"
 APP_ID = re.compile(r"^\d{1,20}$")
@@ -46,6 +50,9 @@ def clean_part(part: str, values: Any) -> Optional[Dict[str, Any]]:
     if part == "vibration":
         left = clamp(values.get("left", 50))
         return {"left": left, "right": clamp(values.get("right", left))}
+    if part == "controller":
+        mode = values.get("mode")
+        return {"mode": mode} if mode in EMULATION_MODES else None
     if part == "cpuBoost":
         return {"boost": values["boost"]} if isinstance(values.get("boost"), bool) else None
     if part == "fan":
