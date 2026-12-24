@@ -15,14 +15,27 @@ before (then it goes back once). It never fights steamos-manager over the defaul
 Quick Access: the Xbox and DualSense targets of InputPlumber 0.78 send Guide + A for the Ally's Quick
 Access button, Steam's chord for the menu; the Steam Controller target has the button itself.
 
-A target can die: InputPlumber 0.78's Xbox targets (uinput, xpad.rs) end their poll loop on any
-error of a rumble upload or erase, as when a game exits while an upload timed out. The dead target
-stays in the device's list, the controller sends nothing, and every SetTargetDevices fails ("device
-no longer exists", from target_kinds_running). Only an InputPlumber restart helps, so a target that
-is listed but no longer answers on D-Bus (seen twice, DEAD_RECHECK_S apart) restarts InputPlumber like
-the Reconnect button does, at most MAX_RESTARTS times in RESTART_WINDOW_S; steamos-manager then
-makes it a Steam Deck controller and the next check sets the mode again. Checked also after every
-game start and end, where it happens.
+A target can die. InputPlumber 0.78's Xbox targets (uinput, xpad.rs) end their poll loop when
+UI_BEGIN_FF_UPLOAD or UI_BEGIN_FF_ERASE fails (`process_ff_upload(..)?`). That happens whenever a
+rumble request is already gone when InputPlumber reads it: SteamOS's uinput waits for the answer
+with wait_for_completion_interruptible_timeout, so a requesting thread that gets a signal abandons
+its request at once and the kernel answers InputPlumber's BEGIN with EINVAL. A game without Steam
+Input opens the Xbox target itself (Proton's winedevice.exe); when the game ends, winedevice.exe is
+killed, closing the device erases its rumble effect, and that erase request is abandoned while
+queued (traced with kprobes after Mafia III: erase submitted, -ERESTARTSYS after 3 us, InputPlumber's
+BEGIN_FF_ERASE 7 ms later returns -22). The dead target stays in the device's list, the controller
+sends nothing, and every SetTargetDevices fails ("device no longer exists", from
+target_kinds_running).
+
+Recovery: the target's uinput device disappears with it, so a removed virtual input device makes
+the module look within QUICK_S. A target listed but gone from the bus (seen twice, DEAD_RECHECK_S
+apart) is replaced through InputPlumber's manager: CreateTargetDevice gives the lowest free path
+number of its class, and AttachTargetDevice stores the new target under that path in the device's
+list, which overwrites the dead entry when the numbers match. They match because this module stops
+the old gamepad target before it starts a new one (switch), so its gamepad target holds the lowest
+number. If the new target lands elsewhere, or anything fails, InputPlumber is restarted like the
+Reconnect button does, at most MAX_RESTARTS times in RESTART_WINDOW_S; steamos-manager then makes it
+a Steam Deck controller and the next check sets the mode again.
 
 A game profile may pick a mode for one game (set_override); when the game ends the global mode
 returns.
@@ -36,15 +49,17 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from .. import dbus, device, inputplumber
-from ..constants import INPUTPLUMBER_BUS
+from ..constants import INPUTPLUMBER_BUS, INPUTPLUMBER_MANAGER
 from ..log import logger
 from ..module import Module, cancel_task
 
 COMPOSITE_IFACE = "org.shadowblip.Input.CompositeDevice"
 TARGET_IFACE = "org.shadowblip.Input.Target"
+MANAGER_IFACE = "org.shadowblip.InputManager"
+TARGET_PATH = re.compile(r"/org/shadowblip/InputPlumber/devices/target/[a-z_]+\d+")
 DECK = "deck"
 EXTRA = ["mouse", "keyboard"]  # what InputPlumber's own device configs pair with a gamepad target
-# mode -> InputPlumber target devices (0.78)
+# mode -> InputPlumber target devices (0.78); the gamepad target comes first
 MODES: Dict[str, List[str]] = {
     DECK: ["deck-uhid"],
     "xbox-elite": ["xbox-elite", *EXTRA],
@@ -55,11 +70,15 @@ MODES: Dict[str, List[str]] = {
 LABELS = {DECK: "Steam Deck", "xbox-elite": "Xbox Elite", "xbox": "Xbox", "dualsense-edge": "DualSense Edge",
           "steam-controller": "Steam Controller"}
 KEEP = object()  # _sync: leave the stored value as it is
-DEAD = object()  # _sync: a target died, InputPlumber needs a restart
+DEAD = object()  # _sync: a target died and was not replaced, InputPlumber needs a restart
 CHECK_S = 10.0  # steamos-manager may turn a re-created device back into a Deck: look again this often
 AFTER_EVENT_S = (2.0, 5.0, 10.0)  # after resume or a re-enumeration, when the device may be new
-DEAD_RECHECK_S = 2.0  # a target listed but gone: look again before restarting (not a switch in progress)
+QUICK_S = 0.3  # after a virtual input device went away: let InputPlumber's lists settle, then look
+DEAD_RECHECK_S = 0.5  # a target listed but gone: look again first (a switch in progress drops it)
+GONE_WAIT_S = 2.0  # switch: how long the old gamepad target may take to leave the bus
+GONE_SETTLE_S = 0.2  # ... and then for InputPlumber's manager to free its path
 MAX_RESTARTS = 3
+MAX_REPLACEMENTS = 10
 RESTART_WINDOW_S = 900.0
 
 
@@ -79,16 +98,22 @@ def composite_path() -> Optional[str]:
     return None
 
 
-def targets(path: str) -> Tuple[List[str], List[str]]:
-    """(types of the targets that answer, paths of listed targets that do not)."""
-    types, dead = [], []
+def listing(path: str) -> Tuple[List[Tuple[str, str]], List[str]]:
+    """([(target path, type)] of the targets that answer, paths of listed targets that do not)."""
+    live, dead = [], []
     for t in dbus.try_get_property(INPUTPLUMBER_BUS, path, COMPOSITE_IFACE, "TargetDevices") or []:
         v = dbus.try_get_property(INPUTPLUMBER_BUS, t, TARGET_IFACE, "DeviceType")
         if v:
-            types.append(str(v))
+            live.append((str(t), str(v)))
         else:
             dead.append(str(t))
-    return types, dead
+    return live, dead
+
+
+def targets(path: str) -> Tuple[List[str], List[str]]:
+    """(types of the targets that answer, paths of listed targets that do not)."""
+    live, dead = listing(path)
+    return [t for _, t in live], dead
 
 
 def target_types(path: str) -> List[str]:
@@ -97,6 +122,62 @@ def target_types(path: str) -> List[str]:
 
 def set_targets(path: str, targets: List[str]) -> None:
     dbus.call(INPUTPLUMBER_BUS, path, COMPOSITE_IFACE, "SetTargetDevices", "as", len(targets), *targets)
+
+
+def manager(method: str, signature: str, *args: Any) -> Any:
+    return dbus.call(INPUTPLUMBER_BUS, INPUTPLUMBER_MANAGER, MANAGER_IFACE, method, signature, *args)
+
+
+def switch(path: str, wanted: List[str]) -> None:
+    """SetTargetDevices; when the gamepad target changes, the old one is stopped first. InputPlumber
+    starts new targets before it stops old ones, so in one step the new gamepad would take the next
+    path number and a later replacement (replace_dead) the freed lower one, beside the dead entry."""
+    live, _ = listing(path)
+    old = [p for p, t in live if t not in wanted and t not in EXTRA]
+    if old and wanted[0] not in (t for _, t in live):
+        set_targets(path, [t for t in wanted if t in EXTRA])
+        deadline = time.monotonic() + GONE_WAIT_S
+        while any(dbus.try_get_property(INPUTPLUMBER_BUS, p, TARGET_IFACE, "DeviceType") for p in old):
+            if time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
+        time.sleep(GONE_SETTLE_S)
+    set_targets(path, wanted)
+
+
+def replace_dead(path: str, dead: List[str], have: List[str], wanted: List[str]) -> Tuple[bool, str]:
+    """Start the one missing target anew on the dead one's path and attach it (worker thread).
+    Returns (replaced, what happened)."""
+    missing = [t for t in wanted if t not in have]
+    if len(dead) != 1 or len(missing) != 1:
+        return False, f"{len(dead)} stopped, missing {missing}"
+    try:
+        new = str(manager("CreateTargetDevice", "s", missing[0]))
+        if not TARGET_PATH.fullmatch(new):
+            return False, f"CreateTargetDevice returned {new!r}"
+        if new != dead[0]:
+            manager("StopTargetDevice", "s", new)
+            return False, f"its replacement got {new}"
+    except dbus.DBusError as e:
+        return False, f"replacing it failed: {e}"
+    try:
+        manager("AttachTargetDevice", "ss", new, path)
+    except dbus.DBusError as e:
+        try:
+            manager("StopTargetDevice", "s", new)  # not left running beside the restart
+        except dbus.DBusError:
+            pass
+        return False, f"attaching its replacement failed: {e}"
+    now, gone = targets(path)
+    if gone or sorted(now) != sorted(wanted):
+        return False, f"after replacing it: {now}, stopped {gone}"
+    return True, f"{path}: replaced the stopped {missing[0]} target ({new})"
+
+
+def virtual_input_removed(event: Dict[str, str]) -> bool:
+    """A uevent for a uinput device going away, as when an InputPlumber target dies."""
+    return event.get("ACTION") == "remove" and bool(
+        re.fullmatch(r"/devices/virtual/input/input\d+", event.get("DEVPATH", "")))
 
 
 class Emulation(Module):
@@ -111,6 +192,8 @@ class Emulation(Module):
         self._after: Optional[asyncio.Task] = None
         self._last = ""  # last change, for the page
         self._restarts: List[float] = []  # monotonic times of recovery restarts
+        self._replaced: List[float] = []  # monotonic times of dead targets replaced
+        self._quick: Optional[asyncio.Task] = None
         self._gave_up = ""  # set when a target kept dying: shown instead of restarting again
 
     def normalize(self, cfg: Dict[str, Any]) -> None:
@@ -176,14 +259,17 @@ class Emulation(Module):
         await self.reapply_if_enabled(force=True)
         if self.ctx and self.ctx.uevent:
             self.ctx.uevent.subscribe("hid", self._on_hid)
+            self.ctx.uevent.subscribe("input", self._on_input)
         self._watch = asyncio.get_running_loop().create_task(self._watchdog())
 
     async def stop(self) -> None:
         if self.ctx and self.ctx.uevent:
             self.ctx.uevent.unsubscribe("hid", self._on_hid)
+            self.ctx.uevent.unsubscribe("input", self._on_input)
         await cancel_task(self._watch)
         await cancel_task(self._after)
-        self._watch = self._after = None
+        await cancel_task(self._quick)
+        self._watch = self._after = self._quick = None
 
     async def on_resume(self, slept_s: float) -> None:
         self._check_soon()
@@ -196,6 +282,19 @@ class Emulation(Module):
     async def _on_hid(self, event: Dict[str, str]) -> None:
         if event.get("ACTION") == "bind":
             self._check_soon()
+
+    async def _on_input(self, event: Dict[str, str]) -> None:
+        # a dead target's uinput device goes away with it; Steam Deck mode is steamos-manager's
+        if self.effective != DECK and virtual_input_removed(event):
+            self._check_quick()
+
+    def _check_quick(self) -> None:
+        if self._quick is None or self._quick.done():
+            self._quick = asyncio.get_running_loop().create_task(self._quick_check())
+
+    async def _quick_check(self) -> None:
+        await asyncio.sleep(QUICK_S)
+        await self.reapply_if_enabled(force=True)
 
     def _check_soon(self) -> None:
         if self._after is None or self._after.done():
@@ -217,7 +316,13 @@ class Emulation(Module):
         async with self._lock:
             if self.blocked_by():
                 return
-            applied, last = await asyncio.to_thread(self._sync, self.effective, self.cfg.get("applied"))
+            now = time.monotonic()
+            self._replaced = [t for t in self._replaced if now - t < RESTART_WINDOW_S]
+            may_replace = len(self._replaced) < MAX_REPLACEMENTS
+            applied, last, replaced = await asyncio.to_thread(self._sync, self.effective, self.cfg.get("applied"),
+                                                              may_replace)
+            if replaced:
+                self._replaced.append(now)
             if applied is DEAD:
                 await self._recover(last)
                 return
@@ -252,39 +357,45 @@ class Emulation(Module):
             logger.info("[emulation] %s", last)
 
     @staticmethod
-    def _sync(mode: str, applied: Optional[List[str]]) -> Tuple[Any, str]:
-        """Bring InputPlumber in line (worker thread); returns (applied to store, KEEP or DEAD, what
-        changed or which target is dead)."""
+    def _sync(mode: str, applied: Optional[List[str]], may_replace: bool = True) -> Tuple[Any, str, bool]:
+        """Bring InputPlumber in line (worker thread); returns (applied to store, KEEP or DEAD; what
+        changed or which target is dead; whether a dead target was replaced)."""
         path = composite_path()
         if path is None:
-            return KEEP, ""
+            return KEEP, "", False
         if mode == DECK and not applied:
-            return KEEP, ""  # the default is steamos-manager's: never written, not even repaired, here
+            return KEEP, "", False  # the default is steamos-manager's: never written, not even repaired, here
         have, dead = targets(path)
         if dead:
             time.sleep(DEAD_RECHECK_S)
             have, dead = targets(path)
             if dead:
-                return DEAD, f"{path}: target {', '.join(dead)} stopped (still listed: {have})"
+                what = f"{path}: target {', '.join(dead)} stopped (still listed: {have})"
+                if mode == DECK:
+                    return DEAD, what, False
+                if not may_replace:
+                    return DEAD, f"{what}; replaced {MAX_REPLACEMENTS} times already", False
+                ok, how = replace_dead(path, dead, have, MODES[mode])
+                if ok:
+                    return MODES[mode], how, True
+                return DEAD, f"{what}; {how}", False
         if mode == DECK:
-            if not applied:
-                return KEEP, ""  # the default is steamos-manager's: never written here
             if sorted(have) != sorted(MODES[DECK]):
                 set_targets(path, MODES[DECK])
-                return None, f"{path}: back to the Steam Deck controller"
-            return None, ""
+                return None, f"{path}: back to the Steam Deck controller", False
+            return None, "", False
         wanted = MODES[mode]
         if sorted(have) == sorted(wanted):
-            return wanted, ""
-        set_targets(path, wanted)
-        return wanted, f"{path}: {have} -> {wanted} ({mode})"
+            return wanted, "", False
+        switch(path, wanted)
+        return wanted, f"{path}: {have} -> {wanted} ({mode})", False
 
     async def revert(self) -> None:
         """Back to the Deck controller if this module switched it away."""
         if not self.cfg.get("applied") or self.blocked_by():
             return
         async with self._lock:
-            applied, last = await asyncio.to_thread(self._sync, DECK, self.cfg.get("applied"))
+            applied, last, _ = await asyncio.to_thread(self._sync, DECK, self.cfg.get("applied"))
             if applied is DEAD:  # a restart brings the Steam Deck controller back by itself
                 applied, last = None, f"{last}; InputPlumber restarted"
                 await inputplumber.restart(self.ctx.modules if self.ctx else {}, self.ctx.blocked if self.ctx else {})

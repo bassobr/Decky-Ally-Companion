@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.2 (2026-12-24)
+
+- Controller emulation: when InputPlumber's Xbox or Xbox Elite controller dies after a game, the
+  plugin now puts a new one in its place within about a second, instead of restarting InputPlumber
+  after up to 12 s (a detour through the Steam Deck controller, about 16 s in all). The cause, traced
+  in the kernel after Mafia III: a game without Steam Input opens the Xbox controller itself through
+  Proton. When the game ends, Proton's device process is killed while it still holds a rumble
+  effect, and the kernel's request to erase that effect is abandoned while it waits for InputPlumber
+  (SteamOS's uinput waits interruptibly). InputPlumber 0.78 then reads a request that no longer
+  exists and stops the controller. The plugin notices the controller's input device going away,
+  creates the same target anew on the same InputPlumber path and attaches it. To keep that path
+  free, it now stops the old controller before it starts the new one when it switches the type.
+  InputPlumber is still restarted if the new controller cannot take the old one's place, and the
+  limits stay (10 replacements, 3 restarts in 15 minutes). DualSense Edge, Steam Controller and
+  Steam Deck were never affected.
+
 ## 0.7.1 (2026-12-24)
 
 - Controller emulation: the controller no longer stays dead after a game in the Xbox Elite or Xbox
