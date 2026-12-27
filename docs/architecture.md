@@ -81,8 +81,8 @@ the Xbox Ally X: 15 s and longer, also through Steam).
 | Mode | Targets (InputPlumber 0.78) | Steam sees | Rear buttons | Gyro | Quick Access |
 |---|---|---|---|---|---|
 | deck | `deck-uhid` | ROG Xbox Ally / ROG Ally X Controller | L4/R4 or L5/R5 | yes | own button |
-| xbox-elite | `xbox-elite`, mouse, keyboard | Xbox One Elite 2 Controller (045e:0b00) | Elite paddles | no | Xbox + A |
-| xbox | `xbox-series`, mouse, keyboard | Xbox Series X Controller | none | no | Xbox + A |
+| xbox-elite | `xbox-elite`, mouse, keyboard | Xbox One Elite 2 Controller (045e:0b00) | Elite paddles | no | Xbox + A (profile chord below 0.79.1) |
+| xbox | `xbox-series`, mouse, keyboard | Xbox Series X Controller | none | no | Xbox + A (profile chord below 0.79.1) |
 | dualsense-edge | `ds5-edge`, mouse, keyboard | DualSense Edge (054c:0df2, HIDAPI) | Edge back buttons (aly2: paddles; aly1: Fn buttons) | yes | PS + A |
 | steam-controller | `hori-steam`, mouse, keyboard | Wireless HORIPAD For Steam (0f0d:01ab, HIDAPI) | L4/R4 or M1/M2 | yes | own button |
 
@@ -116,6 +116,22 @@ leaves the new gamepad on the next number). On the RC73XA the Elite controller w
 and InputPlumber restarted the way the Reconnect button does (`inputplumber.restart`: restart, then
 vibration and lighting sent again). Limits: 10 replacements and 3 restarts in 15 minutes; it also
 checks 2, 5 and 10 s after every game start and end.
+
+Quick Access in the Xbox modes: the Ally reports a short press of its Quick Access (Library /
+Armoury Crate) button as a pulse, press and release at once. InputPlumber 0.78's Xbox target turns
+the button into Steam's Guide + A chord with A at press + 160 ms and A's release at release + 160 ms,
+so A lasts 0-8 ms; when both land in one 8 ms poll Steam sees only Guide and opens the main menu.
+On the RC73XA that was about every second press (key log of the target's evdev node against Steam's
+`MenuStore.m_eOpenSideMenu`). Fixed upstream in 0.79.1 (ShadowBlip/InputPlumber#657, #661).
+DualSense Edge and Steam Controller opened Quick Access 8 of 8 times. InputPlumber emits a profile
+mapping with several target events as a chord, 80 ms apart, and delays the release past it (the
+same path as the default profile's Keyboard -> Guide + North). So with InputPlumber older than 0.79.1
+the module loads the device's live Default profile (`GetProfileYaml`) renamed to `Ally Companion`,
+with QuickAccess -> Guide + South added (`LoadProfileFromYaml`): A then lasts about 85 ms, and 10 of
+10 simulated presses opened Quick Access, in Steam's interface and in a running game. In the other
+modes, on revert and once InputPlumber has the fix, it loads InputPlumber's `default.yaml` again. A
+profile with another name is someone else's and stays. A Ctrl+2 mapping (Steam's keyboard shortcut)
+works only outside games, where Steam has the keyboard focus.
 
 The gyro fix and the gamepad layout are made for `deck-uhid`: the gyro page says so when another target is active, and the
 layout patch is reverted in Steam's memory while the effective mode is not Steam Deck.

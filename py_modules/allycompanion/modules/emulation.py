@@ -13,7 +13,16 @@ In Steam Deck mode nothing is written, unless this module had switched the devic
 before (then it goes back once). It never fights steamos-manager over the default.
 
 Quick Access: the Xbox and DualSense targets of InputPlumber 0.78 send Guide + A for the Ally's Quick
-Access button, Steam's chord for the menu; the Steam Controller target has the button itself.
+Access button, Steam's chord for the menu; the Steam Controller target has the button itself. The
+Ally reports a short press of that button as a pulse (press and release at once), and 0.78's Xbox
+target (xpad.rs) schedules A for press + 160 ms and its release for release + 160 ms, so A lasts 0-8 ms
+and Steam misses it whenever both land in one 8 ms poll: about every second press opened Steam's main
+menu instead (fixed upstream in 0.79.1, issues #657 and #661). InputPlumber sends a profile mapping
+with several target events as a chord, 80 ms apart, and holds the release back past it, which Steam
+reads reliably. So in the Xbox modes, with InputPlumber older than QAM_FIXED_IN, this module loads the
+device's current Default profile with one mapping added, QuickAccess -> Guide + South, named
+PROFILE_NAME; it puts InputPlumber's default profile back in the other modes and on revert. A profile
+someone else loaded is left alone.
 
 A target can die. InputPlumber 0.78's Xbox targets (uinput, xpad.rs) end their poll loop when
 UI_BEGIN_FF_UPLOAD or UI_BEGIN_FF_ERASE fails (`process_ff_upload(..)?`). That happens whenever a
@@ -80,6 +89,21 @@ GONE_SETTLE_S = 0.2  # ... and then for InputPlumber's manager to free its path
 MAX_RESTARTS = 3
 MAX_REPLACEMENTS = 10
 RESTART_WINDOW_S = 900.0
+# Quick Access chord fix (see the module docstring)
+PROFILE_NAME = "Ally Companion"
+DEFAULT_PROFILE = "/usr/share/inputplumber/profiles/default.yaml"
+QAM_FIX_TARGETS = {"xbox-elite", "xbox-series"}  # targets built on xpad.rs
+QAM_FIXED_IN = (0, 79, 1)
+QAM_MAPPING = """- name: QuickAccess
+  source_event:
+    gamepad:
+      button: QuickAccess
+  target_events:
+  - gamepad:
+      button: Guide
+  - gamepad:
+      button: South
+"""
 
 
 def kind(mode: str) -> str:
@@ -172,6 +196,45 @@ def replace_dead(path: str, dead: List[str], have: List[str], wanted: List[str])
     if gone or sorted(now) != sorted(wanted):
         return False, f"after replacing it: {now}, stopped {gone}"
     return True, f"{path}: replaced the stopped {missing[0]} target ({new})"
+
+
+def version_tuple(text: Any) -> Optional[Tuple[int, ...]]:
+    m = re.match(r"\s*v?(\d+)\.(\d+)(?:\.(\d+))?", str(text or ""))
+    return tuple(int(x or 0) for x in m.groups()) if m else None
+
+
+def needs_qam_fix(mode: str) -> bool:
+    """Whether the mode's gamepad target loses the Quick Access chord's A (worker thread)."""
+    if mode == DECK or MODES[mode][0] not in QAM_FIX_TARGETS:
+        return False
+    v = version_tuple(dbus.try_get_property(INPUTPLUMBER_BUS, INPUTPLUMBER_MANAGER, MANAGER_IFACE, "Version"))
+    return v is not None and v < QAM_FIXED_IN
+
+
+def with_qam_mapping(yaml: str) -> Optional[str]:
+    """The Default profile's YAML renamed to PROFILE_NAME, with the Quick Access chord added; None when
+    it is not InputPlumber's Default profile or maps Quick Access already."""
+    if not re.search(r"^name: Default\s*$", yaml, re.M) or re.search(r"^\s*button: QuickAccess\s*$", yaml, re.M):
+        return None
+    renamed = re.sub(r"^name: Default\s*$", f"name: {PROFILE_NAME}", yaml, count=1, flags=re.M)
+    return renamed.rstrip("\n") + "\n" + QAM_MAPPING
+
+
+def sync_profile(path: str, want_fix: bool) -> str:
+    """Load or remove the Quick Access chord profile (worker thread); returns what changed."""
+    name = dbus.try_get_property(INPUTPLUMBER_BUS, path, COMPOSITE_IFACE, "ProfileName")
+    if want_fix:
+        if name != "Default":
+            return ""  # ours already, or someone else's: theirs stays
+        yaml = with_qam_mapping(str(dbus.call(INPUTPLUMBER_BUS, path, COMPOSITE_IFACE, "GetProfileYaml") or ""))
+        if yaml is None:
+            return ""
+        dbus.call(INPUTPLUMBER_BUS, path, COMPOSITE_IFACE, "LoadProfileFromYaml", "s", yaml)
+        return f"{path}: Quick Access sends Guide + A as a timed chord (profile {PROFILE_NAME})"
+    if name == PROFILE_NAME:
+        dbus.call(INPUTPLUMBER_BUS, path, COMPOSITE_IFACE, "LoadProfilePath", "s", DEFAULT_PROFILE)
+        return f"{path}: InputPlumber's default profile again"
+    return ""
 
 
 def virtual_input_removed(event: Dict[str, str]) -> bool:
@@ -364,7 +427,8 @@ class Emulation(Module):
         if path is None:
             return KEEP, "", False
         if mode == DECK and not applied:
-            return KEEP, "", False  # the default is steamos-manager's: never written, not even repaired, here
+            # the default is steamos-manager's: never written, not even repaired, here; only a profile of ours goes
+            return KEEP, sync_profile(path, False), False
         have, dead = targets(path)
         if dead:
             time.sleep(DEAD_RECHECK_S)
@@ -380,15 +444,20 @@ class Emulation(Module):
                     return MODES[mode], how, True
                 return DEAD, f"{what}; {how}", False
         if mode == DECK:
+            profile = sync_profile(path, False)
             if sorted(have) != sorted(MODES[DECK]):
                 set_targets(path, MODES[DECK])
                 return None, f"{path}: back to the Steam Deck controller", False
-            return None, "", False
+            return None, profile, False
         wanted = MODES[mode]
-        if sorted(have) == sorted(wanted):
-            return wanted, "", False
-        switch(path, wanted)
-        return wanted, f"{path}: {have} -> {wanted} ({mode})", False
+        changes = []
+        if sorted(have) != sorted(wanted):
+            switch(path, wanted)
+            changes.append(f"{path}: {have} -> {wanted} ({mode})")
+        profile = sync_profile(path, needs_qam_fix(mode))
+        if profile:
+            changes.append(profile)
+        return wanted, "; ".join(changes), False
 
     async def revert(self) -> None:
         """Back to the Deck controller if this module switched it away."""
