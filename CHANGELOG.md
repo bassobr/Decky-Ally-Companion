@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.3 (2026-12-27)
+
+- Controller emulation: in the Xbox Elite and Xbox modes the Quick Access button (Library) opened
+  Steam's main menu about every second press, and Quick Access only on the next one. The Ally sends a
+  short press of that button as press and release at once, and InputPlumber 0.78 then holds the A of
+  Steam's Xbox + A chord for 0 to 8 ms, too short for Steam (fixed in InputPlumber 0.79.1, which
+  SteamOS 3.9.10 does not have yet). While InputPlumber is older than that, the plugin adds one mapping
+  to InputPlumber's profile in these modes: Quick Access -> Xbox + A, which InputPlumber sends as a
+  timed chord. Quick Access opened 10 of 10 times, also in a game. The other modes and a profile you
+  loaded yourself stay as they are; switching away or uninstalling puts the default profile back.
+
 ## 0.7.2 (2026-12-24)
 
 - Controller emulation: when InputPlumber's Xbox or Xbox Elite controller dies after a game, the
