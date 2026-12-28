@@ -12,6 +12,7 @@ import { emulationKind, emulationLabel } from "../../src/emulationModes";
 import { applyLayoutPatch, revertLayoutPatch } from "../../src/layoutPatch";
 import { isActive, partBlockedBy, stateLine } from "../../src/components/ModuleRow";
 import { hslToHex } from "../../src/pages/Lighting";
+import { readLaunchOptions, writeLaunchOptions } from "../../src/steamLaunchOptions";
 import { warnings } from "../../src/status";
 import type { ModuleStatus, PluginState } from "../../src/types";
 
@@ -194,5 +195,29 @@ describe("status, colors, and helpers", () => {
     assert.ok(w.some((x) => x.includes("HueSync")));
     assert.ok(w.some((x) => x === "2 news"));
     assert.ok(w.some((x) => x.includes("Gyro: restart Steam to apply")));
+  });
+});
+
+describe("steamLaunchOptions", () => {
+  it("reads, writes, and unregisters SteamClient.Apps callbacks", async () => {
+    let stored = "MANGOHUD=1 %command%";
+    let unregCalls = 0;
+    win.SteamClient = {
+      Apps: {
+        RegisterForAppDetails: (_id: number, cb: (d: { strLaunchOptions: string }) => void) => {
+          setTimeout(() => cb({ strLaunchOptions: stored }), 0);
+          return { unregister: () => { unregCalls++; } };
+        },
+        SetAppLaunchOptions: (_id: number, opts: string) => {
+          stored = opts;
+        },
+      },
+    };
+    assert.equal(await readLaunchOptions(1091500), "MANGOHUD=1 %command%");
+    const written = await writeLaunchOptions(1091500, "WINEDLLOVERRIDES=amdxc64=n,b MANGOHUD=1 %command%");
+    assert.equal(written, "WINEDLLOVERRIDES=amdxc64=n,b MANGOHUD=1 %command%");
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(unregCalls, 2);
+    delete win.SteamClient;
   });
 });

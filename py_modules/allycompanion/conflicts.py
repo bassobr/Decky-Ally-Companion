@@ -49,6 +49,7 @@ COVERS: Dict[str, List[str]] = {
     "Ally CPU Boost Disabler": ["cpu_boost"],
     "AllyFanControl": ["fan", "profiles.performance"],
     "Ally Audio": ["audio"],
+    "FSR4 Injector": ["fsr4"],
 }
 _BY_KEY = {name.casefold(): name for name in COVERS}
 

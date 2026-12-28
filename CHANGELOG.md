@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.8.0 (2026-12-28)
+
+- Graphics — AMD FSR 4 upgrade for compatible DirectX 12 games (FSR 3.1+) on RDNA 3.5 handhelds
+  (ROG Xbox Ally X / Radeon 890M):
+  - New **Graphics** page and `fsr4` module with a user-space worker (`py_modules/allyfsr4`) running
+    in SteamOS' system Python.
+  - Detects the GPU's real family and external revision via `AMDGPU_INFO_DEV_INFO` and selects only
+    the official model AMD's library supports (`INT8 Lite` on RDNA 3.5; reports unsupported on the
+    Z1 Extreme / RDNA 3).
+  - Downloads AMD's unmodified `amdxcffx64.dll` (FSR 4.1.2) on demand after accepting the AMD
+    Software EULA via a pinned ~45 MB HTTP range request from AMD's Adrenalin 26.10.1 installer,
+    verifying SHA-256 digests of both the compressed range and the decoded DLL.
+  - Bundles the open-source LGPL-2.1 `amdxc64.dll` shim (`shim/`, reproducible MinGW container
+    build), hardlinks `amdxcffx64.dll` per game, records SHA-256 digests in a manifest for safe
+    rollback (never overwriting foreign files), manages Steam launch options live via
+    `SteamClient.Apps`, warns on anti-cheat files and non-AMD-signed FidelityFX DLLs, supports
+    repair/restore all, and reports session results as a toast after a game exits.
+  - Coexists cleanly with `FSR4 Injector` (`conflicts.py`) and imports an already verified
+    `amdxcffx64.dll` (hardlinked) and manifest on takeover.
+  - Status summary shown on the **Game profiles** page while a compatible game is running.
+
 ## 0.7.4 (2026-12-28)
 
 - Controller emulation: insert the Quick Access chord mapping inside InputPlumber's `mapping:` block

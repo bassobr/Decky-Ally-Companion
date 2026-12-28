@@ -11,6 +11,7 @@ export const t = {
 
   overview: "Overview",
   audio: "Audio",
+  graphics: "Graphics",
   controller: "Controller",
   lighting: "Lighting",
   power: "Power & battery",

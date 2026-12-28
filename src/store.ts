@@ -2,8 +2,8 @@ import { addEventListener, removeEventListener, toaster } from "@decky/api";
 import { openPage } from "./navigation";
 import { useEffect, useState } from "react";
 import { getState, moduleAction, setModuleEnabled, setModuleOptions } from "./backend";
-import type { AudioDetails, ConvertEvent, ModuleDetails, ModuleId, ModuleResult, ModuleStatus, ModuleStatuses, PluginState, SetupEvent,
-  UpdateInfo } from "./types";
+import type { AudioDetails, ConvertEvent, Fsr4Details, Fsr4Progress, ModuleDetails, ModuleId, ModuleResult, ModuleStatus, ModuleStatuses,
+  PluginState, SetupEvent, UpdateInfo } from "./types";
 
 /** Plugin state shared by the panel, the fullscreen view and the Steam-side patches. */
 let cache: PluginState | null = null;
@@ -73,6 +73,24 @@ const onNews = (items: { id: string; kind: string; title: string; version?: stri
   void store.refresh();
 };
 
+const onFsr4Progress = (ev: Fsr4Progress) => {
+  const m = cache?.modules.fsr4;
+  if (!m) return;
+  const finished = ev.status !== "running";
+  const details: Partial<Fsr4Details> = { ...m.details, fetching: !finished, fetchLast: ev };
+  store.patchModule({ ...m, details });
+  if (finished) void store.refresh();
+};
+
+const onFsr4Session = (ev: { appId: string; verdict: string; reason: string }) => {
+  toaster.toast({
+    title: ev.verdict === "ok" ? "Ally Companion: FSR 4 active" : "Ally Companion: FSR 4",
+    body: ev.reason,
+    onClick: () => openPage("graphics"),
+  });
+  void store.refresh();
+};
+
 const onUpdate = (u: UpdateInfo) => {
   if (!cache) return;
   cache = { ...cache, update: u };
@@ -84,6 +102,8 @@ export function connectEvents(): void {
   addEventListener<[ModuleStatuses]>("modules", onModules);
   addEventListener<[UpdateInfo]>("update_state", onUpdate);
   addEventListener<[AudioProgress]>("audio_progress", onAudioProgress);
+  addEventListener<[Fsr4Progress]>("fsr4_progress", onFsr4Progress);
+  addEventListener<[any]>("fsr4_session", onFsr4Session);
   addEventListener<[any]>("news_new", onNews);
   void store.refresh();
 }
@@ -93,6 +113,8 @@ export function disconnectEvents(): void {
   removeEventListener("modules", onModules);
   removeEventListener("update_state", onUpdate);
   removeEventListener("audio_progress", onAudioProgress);
+  removeEventListener("fsr4_progress", onFsr4Progress);
+  removeEventListener("fsr4_session", onFsr4Session);
   removeEventListener("news_new", onNews);
   unloaded = true;
   notify();

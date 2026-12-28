@@ -1,0 +1,8 @@
+# Reproducible MinGW-w64 toolchain for shim/build.sh (builds bin/amdxc64.dll).
+FROM docker.io/library/debian:trixie-slim@sha256:918311b7b6c4c6f68b232ba516584925f6c78ad82b6fd534b98979df6438e483
+ARG SNAPSHOT=20261007T000000Z
+RUN rm -f /etc/apt/sources.list.d/debian.sources \
+ && echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${SNAPSHOT} trixie main" > /etc/apt/sources.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-win32 \
+ && rm -rf /var/lib/apt/lists/*

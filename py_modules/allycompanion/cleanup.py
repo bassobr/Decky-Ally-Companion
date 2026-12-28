@@ -17,7 +17,7 @@ from .util import run
 
 UNIT = "ally-companion-cleanup"
 STAGING = "/run/ally-companion-cleanup"
-PACKAGES = ("allycompanion", "allydsp")
+PACKAGES = ("allycompanion", "allydsp", "allyfsr4")
 DELAY_S = 60
 
 

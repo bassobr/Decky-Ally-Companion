@@ -14,7 +14,7 @@ rm -rf out/deploy; mkdir -p "out/deploy/$NAME/dist" "out/deploy/$NAME/bin"
 cp plugin.json package.json main.py decky.pyi LICENSE THIRD_PARTY_LICENSES.md README.md minisign.pub "out/deploy/$NAME/"
 cp dist/index.js "out/deploy/$NAME/dist/"
 cp -R py_modules defaults "out/deploy/$NAME/"
-cp bin/ally_ff.bpf.o "out/deploy/$NAME/bin/"
+cp bin/ally_ff.bpf.o bin/amdxc64.dll "out/deploy/$NAME/bin/"
 cp -R bin/lv2 "out/deploy/$NAME/bin/"
 find "out/deploy/$NAME" -name "__pycache__" -type d -prune -exec rm -rf {} +
 # tar keeps the checkout's modes; with a umask of 077 the user could not read the plugin after the

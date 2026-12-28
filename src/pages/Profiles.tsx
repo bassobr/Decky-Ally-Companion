@@ -79,6 +79,8 @@ function ThisGame({ appId }: { appId: string }) {
   const light = s?.modules.lighting;
   const vib = s?.modules.vibration;
   const emu = s?.modules.emulation;
+  const fsr4 = s?.modules.fsr4;
+  const fsr4Game = fsr4?.details.games?.find((g) => g.appId === appId);
   const entry: GameProfile = prof?.details.apps?.[appId] ?? {};
   const name = appName(appId);
   const set = (part: string, values: unknown) => void mod.action("profiles", "set_app", { appId, part, values, name });
@@ -142,6 +144,12 @@ function ThisGame({ appId }: { appId: string }) {
         </>
       )}
       <Performance appId={appId} entry={entry} set={set} />
+      {fsr4 && isActive(fsr4) && fsr4Game && (
+        <Field focusable label="AMD FSR 4"
+          description={fsr4Game.enabled
+            ? (fsr4Game.verdict === "ok" ? `Enabled · ${fsr4Game.reason}` : "Enabled · configure on the Graphics page.")
+            : "Compatible (DX12 FSR 3.1+) · enable on the Graphics page."} />
+      )}
       <Field focusable label="Sound" description="Per-game speaker presets are set on the Audio page or in the Quick Access panel." />
     </DialogControlsSection>
   );

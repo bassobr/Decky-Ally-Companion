@@ -11,6 +11,7 @@ from .battery import Battery
 from .cpu_boost import CpuBoost
 from .emulation import Emulation
 from .fan import Fan
+from .fsr4 import Fsr4
 from .gamepad_layout import GamepadLayout
 from .gyro import Gyro
 from .headphones import Headphones
@@ -20,5 +21,5 @@ from .news import News
 from .profiles import Profiles
 from .vibration import Vibration
 
-MODULES: List[Type[Module]] = [Audio, Mic, Headphones, Emulation, Vibration, Gyro, GamepadLayout, CpuBoost, Fan, Battery,
-                               Lighting, Profiles, News]
+MODULES: List[Type[Module]] = [Audio, Mic, Headphones, Fsr4, Emulation, Vibration, Gyro, GamepadLayout, CpuBoost, Fan,
+                               Battery, Lighting, Profiles, News]

@@ -505,8 +505,9 @@ def test_packages_without_a_checksum_are_not_downloaded(tmp_path, monkeypatch):
 DECKY_PYTHON = {"__future__", "asyncio", "base64", "ctypes", "errno", "fcntl", "glob", "hashlib", "json", "logging",
                 "math", "os", "re", "shlex", "shutil", "socket", "stat", "struct", "subprocess", "sys", "threading",
                 "time", "typing", "urllib"}
-OWN = {"allycompanion", "allydsp", "decky"}
-SYSTEM_PYTHON = {"py_modules/allydsp/worker.py", "py_modules/allycompanion/cli.py"}  # run by /usr/bin/python3
+OWN = {"allycompanion", "allydsp", "allyfsr4", "decky"}
+SYSTEM_PYTHON = {"py_modules/allydsp/worker.py", "py_modules/allycompanion/cli.py",
+                 "py_modules/allyfsr4/worker.py", "py_modules/allyfsr4/dll.py", "py_modules/allyfsr4/games.py"}  # run by /usr/bin/python3
 CLI_ONLY = {("py_modules/allycompanion/minisign.py", "argparse")}  # its main(), never called by the backend
 
 

@@ -12,13 +12,19 @@ release zip contain or fetch the following third-party work.
 | speaker-tuning-to-easyeffects | Converts the Dolby DAX3 tuning XML into a PipeWire filter chain (runs on the device in a private venv) | MIT, Copyright (c) 2026 Antoine Cellerier | https://github.com/antoinecellerier/speaker-tuning-to-easyeffects (git submodule) |
 | numpy, scipy | Dependencies of the converter, installed by pip into the private venv on the device | BSD-3-Clause | https://numpy.org, https://scipy.org |
 | Decky plugin template | Build configuration, type stubs | BSD-3-Clause, Steam Deck Homebrew | https://github.com/SteamDeckHomebrew/decky-plugin-template |
+| FSR4 Injector (v1.4.0 concepts/recipe) | AMD Adrenalin range-download recipe, GPU family/model table, FFX DLL / anti-cheat / launch-options handling adapted for `py_modules/allyfsr4` | BSD-3-Clause, Copyright (c) 2026 Rayek | https://github.com/Rayekkk/FSR4Injector (tag `1.4.0`) |
+| `amdxc64.dll` shim (`shim/`, `bin/amdxc64.dll`) | Open-source stand-in for AMD's D3D12 driver extension DLL under Proton, derived from GE-Proton's Wine `amdxc64` (Copyright 2023 Etaash Mathamsetty; FSR4Injector hooks Copyright 2026 FSR4Injector contributors) | LGPL-2.1-or-later, see `shim/COPYING.LIB` | https://github.com/Rayekkk/FSR4Injector (`shim/`) |
 
 The MCU packet layout for the lighting effects (`5A B3/B4/B5/BA`) follows what Handheld Daemon
 documents for the ROG Ally (https://github.com/hhd-dev/hhd); no code was copied from it.
 
-**Not included on purpose:** the Dolby/ASUS speaker tuning (`DEV_*_SUBSYS_*.xml`) is proprietary.
-The plugin downloads ASUS' public driver package onto the user's own device during setup and
-extracts the file there; it is never redistributed with this project.
+**Not included on purpose:**
+- the Dolby/ASUS speaker tuning (`DEV_*_SUBSYS_*.xml`) is proprietary. The plugin downloads ASUS'
+  public driver package onto the user's own device during setup and extracts the file there; it is
+  never redistributed with this project.
+- AMD's `amdxcffx64.dll` (FidelityFX / FSR 4) is proprietary. After the user accepts the AMD
+  Software EULA, the plugin downloads the official range from AMD's servers onto the user's device
+  and extracts the verified DLL there; it is never redistributed with this project.
 
 ## Ally Fix license
 
