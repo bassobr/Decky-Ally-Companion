@@ -161,9 +161,10 @@ function Headphones() {
   const [results, setResults] = useState<{ name: string; path: string; source: string }[] | null>(null);
   const [outputs, setOutputs] = useState<{ name: string; description: string }[]>([]);
   const [busy, setBusy] = useState(false);
+  const active = isActive(m);
   useEffect(() => {
-    if (m?.enabled) void mod.action("headphones", "outputs").then((r) => setOutputs((r.result as any[]) ?? []));
-  }, [m?.enabled]);
+    if (m?.enabled && active) void mod.action("headphones", "outputs").then((r) => setOutputs((r.result as any[]) ?? []));
+  }, [m?.enabled, active]);
   if (!m || !m.supported) return null;
   const d = m.details;
   const search = async () => {

@@ -28,11 +28,10 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from .. import dbus, device, safefs, steam, userfs
+from .. import dbus, device, inputplumber, safefs, steam, userfs
 from ..constants import INPUTPLUMBER_BUS
 from ..log import logger
 from ..module import Module
-from ..util import run
 
 STOCK_DIR = "/usr/share/inputplumber/devices"
 OVERRIDE_DIR = "/etc/inputplumber/devices.d"
@@ -208,6 +207,10 @@ class Gyro(Module):
     def __init__(self) -> None:
         super().__init__()
         self._targets: Tuple[float, List[str]] = (0.0, [])
+        self._restart_pending = False
+
+    def clear_restart_pending(self) -> None:
+        self._restart_pending = False
 
     def normalize(self, cfg: Dict[str, Any]) -> None:
         if cfg.get("mode") not in MODES:
@@ -280,6 +283,8 @@ class Gyro(Module):
                 return "stale", "InputPlumber was updated; the override needs to be regenerated"
             if ov == "foreign":
                 return "error", f"{override_path()} exists but was not created by this plugin"
+            if self._restart_pending:
+                return "restart_pending", "steam_dev.cfg changed; restart Steam to apply"
         return state, message
 
     async def apply(self) -> None:
@@ -312,7 +317,8 @@ class Gyro(Module):
             os.replace(tmp, override)
             logger.info("[gyro] override written (mode %s)", self.mode)
             await self._restart_inputplumber()
-        self._set_convar(self.mode == "complex")
+        if await asyncio.to_thread(self._set_convar, self.mode == "complex"):
+            self._restart_pending = True
 
     async def _revert(self) -> None:
         override = override_path()
@@ -323,7 +329,8 @@ class Gyro(Module):
                 logger.info("[gyro] override removed")
                 await self._restart_inputplumber()
         finally:
-            self._set_convar(False)
+            if await asyncio.to_thread(self._set_convar, False):
+                self._restart_pending = True
         if state == "foreign":
             raise RuntimeError(f"{override} is not managed by this plugin; not removing it")
 
@@ -337,16 +344,17 @@ class Gyro(Module):
             if text is None or MARKER not in text:
                 return  # absent, or the other plugin's own file: theirs stays
             os.remove(override_path())
-            self._set_convar(False)
+            if await asyncio.to_thread(self._set_convar, False):
+                self._restart_pending = True
             logger.info("[gyro] %s drives the gyro: own override removed (active after the next InputPlumber start)", by)
 
-    def _set_convar(self, present: bool) -> None:
+    def _set_convar(self, present: bool) -> bool:
         path = steam_cfg()
         text = read_steam_cfg()
         new, prev = edit_steam_cfg(text, present, clean_prev(self.cfg.get("steamCfgPrev")))
         self.update_cfg({"steamCfgPrev": prev})
         if new == text:
-            return
+            return False
         if not os.path.isdir(os.path.dirname(path)):
             raise RuntimeError(f"Steam directory not found: {os.path.dirname(path)}")
         if new is None:
@@ -354,11 +362,12 @@ class Gyro(Module):
         else:
             userfs.write(path, new.encode("utf-8"), 0o644)
         logger.info("[gyro] %s %s in steam_dev.cfg", "wrote" if present else "removed", CONVAR)
+        return True
 
     async def _restart_inputplumber(self) -> None:
-        r = await asyncio.to_thread(run, ["systemctl", "restart", "inputplumber"], 30)
-        if not r.ok:
-            raise RuntimeError(f"systemctl restart inputplumber failed: {(r.err or r.out).strip()}")
+        ok, error = await inputplumber.restart(self.ctx.modules if self.ctx else {}, self.ctx.blocked if self.ctx else {})
+        if not ok:
+            raise RuntimeError(f"systemctl restart inputplumber failed: {error}")
         logger.info("[gyro] inputplumber restarted")
 
     def _target_types(self) -> List[str]:

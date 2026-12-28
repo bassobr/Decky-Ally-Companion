@@ -21,6 +21,7 @@ backup. The factory curve is read from the EC (pwm_enable=3) and kept in memory 
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -67,7 +68,8 @@ def sanitize(curve: Any) -> Curve:
     out: Curve = {}
     for key, (lo, hi) in (("temps", TEMP_RANGE), ("pwm1", (0, PWM_MAX)), ("pwm2", (0, PWM_MAX))):
         raw = curve.get(key)
-        if not isinstance(raw, list) or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in raw):
+        if not isinstance(raw, list) or any(
+                isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in raw):
             raise ValueError(f"{key} needs {POINTS} numbers")
         vals = [max(lo, min(hi, int(v))) for v in raw]
         if len(vals) != POINTS:
@@ -92,8 +94,9 @@ def duty_at(curve: Curve, fan: str, temp: int) -> int:
 def apply_floor(curve: Curve, factory: Curve) -> Curve:
     """`curve`, raised where it would give less than the factory curve from FLOOR_FROM_C on."""
     out: Curve = {k: list(v) for k, v in curve.items()}
+    check_temps = sorted({FLOOR_FROM_C, *(t for t in factory["temps"] if t >= FLOOR_FROM_C), *FLOOR_TEMPS})
     for fan in FANS:
-        for temp in FLOOR_TEMPS:
+        for temp in check_temps:
             need = duty_at(factory, fan, temp)
             below = [i for i, t in enumerate(out["temps"]) if t <= temp]
             if below and out[fan][below[-1]] < need:
@@ -168,7 +171,9 @@ class Fan(Module):
         if self.active:
             self._start_watchdog()
             async with self._lock:
-                self._last_event = self._pin("game profile" if new else "game ended", force_write=True)
+                if not self.active or self.blocked_by():
+                    return
+                self._last_event = await asyncio.to_thread(self._pin, "game profile" if new else "game ended", True)
         else:
             await self.revert()
 
@@ -320,16 +325,18 @@ class Fan(Module):
             return
         self._start_watchdog()
         async with self._lock:
-            done = self._pin("apply")
+            if not self.active or self.blocked_by():
+                return
+            done = await asyncio.to_thread(self._pin, "apply")
         self._last_event = done or "pinned"
         logger.info("[fan] %s", self._last_event)
 
     async def revert(self) -> None:
         self._stop_watchdog()
-        if self.blocked_by():
-            return
         async with self._lock:
-            self._write_enable(3)  # firmware auto, with the factory curve back in the custom registers
+            if self.blocked_by():
+                return
+            await asyncio.to_thread(self._write_enable, 3)  # firmware auto, with the factory curve back in the custom registers
         self._last_event = "unpinned"
         logger.info("[fan] curve unpinned (firmware auto, factory curve)")
 
@@ -361,11 +368,11 @@ class Fan(Module):
             # switched off, the game's curve ended or another plugin came while the EC settled
             if not self.active or self.blocked_by():
                 return
-            done = self._pin("resume", force_write=True)
+            done = await asyncio.to_thread(self._pin, "resume", True)
         await asyncio.sleep(RESUME_SETTLE_S)
         async with self._lock:
-            if self.active and not self.blocked_by() and self._failsafe_tripped():
-                done = self._pin("resume-failsafe", force_write=True)
+            if self.active and not self.blocked_by() and await asyncio.to_thread(self._failsafe_tripped):
+                done = await asyncio.to_thread(self._pin, "resume-failsafe", True)
                 logger.warning("[fan] fans still in failsafe after resume, re-pinned")
         self._last_event = f"resume: {done}"
         logger.info("[fan] %s", self._last_event)
@@ -375,10 +382,10 @@ class Fan(Module):
         """Forget the curve of the current profile and pin the factory one again."""
         async with self._lock:
             curves = self.snapshots()
-            curves.pop(self.profile(), None)
+            curves.pop(await asyncio.to_thread(self.profile), None)
             self.update_cfg({"curves": curves})
-            if self.pinning:
-                self._last_event = self._pin("factory-restore", force_write=True)
+            if self.pinning and not self.blocked_by():
+                self._last_event = await asyncio.to_thread(self._pin, "factory-restore", True)
 
     async def set_curve(self, curve: Dict[str, Any]) -> None:
         """Custom curve for the current profile; pinned right away."""
@@ -386,9 +393,12 @@ class Fan(Module):
             raise RuntimeError(NOT_NEEDED if fixed_by_os() else "turn fan curve pinning on first")
         c = sanitize(curve)
         async with self._lock:
-            profile = self.profile()
-            self._save_snapshot(profile, self._floored(c, profile))
-            self._last_event = self._pin("custom", force_write=True)
+            if not self.pinning or self.blocked_by():
+                return
+            profile = await asyncio.to_thread(self.profile)
+            floored = await asyncio.to_thread(self._floored, c, profile)
+            self._save_snapshot(profile, floored)
+            self._last_event = await asyncio.to_thread(self._pin, "custom", True)
 
     # ------------------------------------------------------------- watchdog
     def _start_watchdog(self) -> None:
@@ -407,11 +417,13 @@ class Fan(Module):
                 return
             try:
                 async with self._lock:
-                    if self._failsafe_tripped():
-                        done = self._pin("failsafe", force_write=True)
+                    if not self.active or self.blocked_by():
+                        return
+                    if await asyncio.to_thread(self._failsafe_tripped):
+                        done = await asyncio.to_thread(self._pin, "failsafe", True)
                         logger.warning("[fan] failsafe tripped: %s", done)
                     else:
-                        done = self._pin("watchdog")
+                        done = await asyncio.to_thread(self._pin, "watchdog")
                 if done:
                     self._last_event = done
                     logger.info("[fan] %s", done)

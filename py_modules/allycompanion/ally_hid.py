@@ -10,7 +10,8 @@ from __future__ import annotations
 import fcntl
 import glob
 import os
-from typing import Optional
+import threading
+from typing import Iterable, Optional
 
 from . import sysfs
 
@@ -23,6 +24,13 @@ REPORT_SIZE = 64
 HIDIOCSFEATURE = 0xC0000000 | (REPORT_SIZE << 16) | (ord("H") << 8) | 0x06
 HIDIOCGFEATURE = 0xC0000000 | (REPORT_SIZE << 16) | (ord("H") << 8) | 0x07
 ECHO_TRIES = 3
+_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+_lock = threading.RLock()  # vibration and lighting share the config interface and its echo
+
+
+def transaction() -> threading.RLock:
+    """Lock around a multi-report MCU sequence so vibration and lighting never interleave."""
+    return _lock
 
 
 def config_dir() -> Optional[str]:
@@ -45,44 +53,60 @@ def hidraw_node() -> Optional[str]:
     return "/dev/" + os.path.basename(nodes[0]) if nodes else None
 
 
+def _pad(packet: bytes) -> bytearray:
+    if len(packet) > REPORT_SIZE:
+        raise ValueError(f"HID feature report exceeds {REPORT_SIZE} bytes ({len(packet)})")
+    buf = bytearray(REPORT_SIZE)
+    buf[: len(packet)] = packet
+    return buf
+
+
 def send(cls: int, cmd: int, data: bytes) -> bool:
     """Send `5A <cls> <cmd> <len> <data>`; returns whether the echo confirmed it. Raises OSError
     when the device cannot be written."""
-    node = hidraw_node()
-    if node is None:
-        raise OSError("hidraw node of the controller config interface not found")
     packet = bytes([REPORT_ID, cls, cmd, len(data)]) + data
-    fd = os.open(node, os.O_RDWR)
-    try:
-        for _ in range(ECHO_TRIES):
-            buf = bytearray(REPORT_SIZE)
-            buf[: len(packet)] = packet
-            fcntl.ioctl(fd, HIDIOCSFEATURE, buf)
-            echo = bytearray(REPORT_SIZE)
-            echo[0] = REPORT_ID
-            try:
-                fcntl.ioctl(fd, HIDIOCGFEATURE, echo)
-            except OSError:
-                return False  # echo unreadable; the SET itself went through
-            if bytes(echo[: len(packet)]) == packet:
-                return True
-    finally:
-        os.close(fd)
+    _pad(packet)
+    with _lock:
+        node = hidraw_node()
+        if node is None:
+            raise OSError("hidraw node of the controller config interface not found")
+        fd = os.open(node, os.O_RDWR | _CLOEXEC)
+        try:
+            for _ in range(ECHO_TRIES):
+                fcntl.ioctl(fd, HIDIOCSFEATURE, _pad(packet))
+                echo = bytearray(REPORT_SIZE)
+                echo[0] = REPORT_ID
+                try:
+                    fcntl.ioctl(fd, HIDIOCGFEATURE, echo)
+                except OSError:
+                    return False  # echo unreadable; the SET itself went through
+                if bytes(echo[: len(packet)]) == packet:
+                    return True
+        finally:
+            os.close(fd)
     return False
+
+
+def send_batch(packets: Iterable[bytes]) -> None:
+    """Send a sequence of feature reports without another caller interleaving (padded; no echo check)."""
+    prepared = [_pad(pkt) for pkt in packets]
+    if not prepared:
+        return
+    with _lock:
+        node = hidraw_node()
+        if node is None:
+            raise OSError("hidraw node of the controller config interface not found")
+        fd = os.open(node, os.O_RDWR | _CLOEXEC)
+        try:
+            for buf in prepared:
+                fcntl.ioctl(fd, HIDIOCSFEATURE, buf)
+        finally:
+            os.close(fd)
 
 
 def send_raw(packet: bytes) -> None:
     """One feature report as given (padded to the report size); no echo check."""
-    node = hidraw_node()
-    if node is None:
-        raise OSError("hidraw node of the controller config interface not found")
-    buf = bytearray(REPORT_SIZE)
-    buf[: len(packet)] = packet
-    fd = os.open(node, os.O_RDWR)
-    try:
-        fcntl.ioctl(fd, HIDIOCSFEATURE, buf)
-    finally:
-        os.close(fd)
+    send_batch((packet,))
 
 
 def send_xpad(cmd: int, data: bytes) -> bool:

@@ -12,7 +12,7 @@ export function LiveValues() {
   if (!live) return null;
   const power = batteryPower(live.battery);
   const c = live.cpu, g = live.gpu;
-  const fixOn = !!boostModule?.enabled || boostModule?.details.override === true;
+  const fixOn = boostModule?.details.override != null ? boostModule.details.override : !!boostModule?.enabled;
   const boostText = c.boost
     ? "on"
     : `off${fixOn ? " (kept off by Ally Companion" + (boostModule?.details.override != null ? ", game profile" : "") + ")" : ""}`;

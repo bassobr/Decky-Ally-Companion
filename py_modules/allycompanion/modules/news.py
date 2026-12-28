@@ -17,6 +17,7 @@ import json
 import os
 import re
 import time
+import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
 from .. import device, paths, safefs, userfs
@@ -295,11 +296,13 @@ class News(Module):
         if not SHA256.fullmatch(expected):
             raise RuntimeError("ASUS publishes no checksum for this file; download it from the ASUS website instead")
         dest_dir = os.path.join(paths.HOME, "Downloads", f"BIOS-{device.board()}-{version}")
-        archive = os.path.join(dest_dir, os.path.basename(url))
+        filename = os.path.basename(urllib.parse.urlparse(url).path) or f"BIOS-{version}.zip"
+        archive = os.path.join(dest_dir, filename)
         userfs.mkdir(dest_dir)
         r = run(["curl", "-fsSL", "--max-time", "600", "--max-filesize", str(MAX_BIOS), "-A", USER_AGENT, "-o", archive,
                  url], timeout=620, as_user=True)
         if not r.ok:
+            userfs.remove(archive)
             raise RuntimeError(f"download failed (rc={r.rc}): {r.err.strip()[:160]}")
         if safefs.sha256(archive, MAX_BIOS) != expected:  # hashed as the user: ~/Downloads may be a link
             userfs.remove(archive)

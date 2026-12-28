@@ -24,15 +24,16 @@ STAGING = "/run/ally-companion-update"  # root only; cleared when the backend st
 MAX_ZIP = 128 << 20
 
 
-def parse_version(v: str) -> Tuple[int, ...]:
-    core = str(v).strip().lstrip("vV").split("-")[0].split("+")[0]
+def parse_version(v: str) -> Tuple[int, int, int, int, str]:
+    raw = str(v).strip().lstrip("vV").split("+", 1)[0]
+    core, sep, pre = raw.partition("-")
     parts = []
     for piece in core.split("."):
         m = re.match(r"\d+", piece)
         parts.append(int(m.group(0)) if m else 0)
     while len(parts) < 3:
         parts.append(0)
-    return tuple(parts[:3])
+    return (parts[0], parts[1], parts[2], 0 if sep and pre else 1, pre)
 
 
 def is_newer(latest: str, current: str) -> bool:
@@ -136,10 +137,12 @@ def download_verified(release: Dict[str, Any], staging: str = STAGING) -> Dict[s
     SHA-256 and return the release with a file:// artifact for Decky's installer."""
     clear_staging(staging)
     os.makedirs(staging, mode=0o700)
+    os.chmod(staging, 0o700)
     dest = os.path.join(staging, RELEASE_ZIP_TEMPLATE.format(version=release["version"]))
     r = run(["curl", "-fsSL", "--max-time", "300", "--max-filesize", str(MAX_ZIP), "-A", USER_AGENT, "-o", dest,
              release["artifact"]], timeout=320)
     if not r.ok:
+        clear_staging(staging)
         raise RuntimeError(f"download failed (rc={r.rc}): {r.err.strip()[:160]}")
     h = hashlib.sha256()
     with open(dest, "rb") as f:

@@ -24,6 +24,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
       - run: pnpm run typecheck
+      - run: pnpm run test
       - run: pnpm audit --prod --audit-level=high
       - name: Scripts
         run: bash -n install.sh scripts/*.sh bpf/build.sh

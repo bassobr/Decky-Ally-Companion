@@ -149,6 +149,9 @@ class Plugin:
         return {"appId": app}
 
     async def restart_steam(self) -> Dict[str, Any]:
+        gyro = self.registry.modules.get("gyro")
+        if gyro is not None and hasattr(gyro, "clear_restart_pending"):
+            gyro.clear_restart_pending()  # type: ignore[attr-defined]
         return await steam.restart()
 
     # ---------------------------------------------------------------- live values, backups, repair

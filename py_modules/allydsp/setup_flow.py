@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import time
+import urllib.parse
 from typing import Any, Callable, Dict, List, Optional
 
 from . import asus_fetch, convert, devices, dsp_runtime, hardware, paths, settings
@@ -42,7 +43,8 @@ def package_candidates(pkg: Dict[str, Any], pinned: Optional[Dict[str, Any]]) ->
 def _download_and_extract(progress: Progress, pkg: Dict[str, Any], codec: Dict[str, Any],
                           check_cancel: Callable[[], None]) -> Dict[str, Any]:
     os.makedirs(paths.TMP_DIR, exist_ok=True)
-    exe = os.path.join(paths.TMP_DIR, os.path.basename(pkg["url"]))
+    name = os.path.basename(urllib.parse.urlparse(pkg["url"]).path) or "driver.exe"
+    exe = os.path.join(paths.TMP_DIR, name)
     _emit(progress, "download", "running", f"Downloading {pkg.get('title')} {pkg.get('version')} ({pkg.get('size_text') or ''})")
     size = pkg.get("size") if isinstance(pkg.get("size"), int) else None
     asus_fetch.download(pkg["url"], exe, pkg.get("sha256"), size,

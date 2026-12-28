@@ -217,23 +217,45 @@ def with_qam_mapping(yaml: str) -> Optional[str]:
     if not re.search(r"^name: Default\s*$", yaml, re.M) or re.search(r"^\s*button: QuickAccess\s*$", yaml, re.M):
         return None
     renamed = re.sub(r"^name: Default\s*$", f"name: {PROFILE_NAME}", yaml, count=1, flags=re.M)
-    return renamed.rstrip("\n") + "\n" + QAM_MAPPING
+    lines = renamed.splitlines()
+    try:
+        start = next(i for i, ln in enumerate(lines) if re.fullmatch(r"mapping:\s*", ln))
+    except StopIteration:
+        return None
+    # insert at the end of the mapping block, matching its item indentation
+    indent: Optional[str] = None
+    end = start + 1
+    while end < len(lines):
+        ln = lines[end]
+        if ln and not ln[0].isspace() and not ln.startswith(("-", "#")):
+            break
+        if indent is None:
+            m = re.match(r"^([ \t]*)- ", ln)
+            if m:
+                indent = m.group(1)
+        end += 1
+    prefix = indent or ""
+    lines[end:end] = [prefix + ln for ln in QAM_MAPPING.splitlines()]
+    return "\n".join(lines) + "\n"
 
 
 def sync_profile(path: str, want_fix: bool) -> str:
     """Load or remove the Quick Access chord profile (worker thread); returns what changed."""
     name = dbus.try_get_property(INPUTPLUMBER_BUS, path, COMPOSITE_IFACE, "ProfileName")
-    if want_fix:
-        if name != "Default":
-            return ""  # ours already, or someone else's: theirs stays
-        yaml = with_qam_mapping(str(dbus.call(INPUTPLUMBER_BUS, path, COMPOSITE_IFACE, "GetProfileYaml") or ""))
-        if yaml is None:
-            return ""
-        dbus.call(INPUTPLUMBER_BUS, path, COMPOSITE_IFACE, "LoadProfileFromYaml", "s", yaml)
-        return f"{path}: Quick Access sends Guide + A as a timed chord (profile {PROFILE_NAME})"
-    if name == PROFILE_NAME:
-        dbus.call(INPUTPLUMBER_BUS, path, COMPOSITE_IFACE, "LoadProfilePath", "s", DEFAULT_PROFILE)
-        return f"{path}: InputPlumber's default profile again"
+    try:
+        if want_fix:
+            if name != "Default":
+                return ""  # ours already, or someone else's: theirs stays
+            yaml = with_qam_mapping(str(dbus.call(INPUTPLUMBER_BUS, path, COMPOSITE_IFACE, "GetProfileYaml") or ""))
+            if yaml is None:
+                return ""
+            dbus.call(INPUTPLUMBER_BUS, path, COMPOSITE_IFACE, "LoadProfileFromYaml", "s", yaml)
+            return f"{path}: Quick Access sends Guide + A as a timed chord (profile {PROFILE_NAME})"
+        if name == PROFILE_NAME:
+            dbus.call(INPUTPLUMBER_BUS, path, COMPOSITE_IFACE, "LoadProfilePath", "s", DEFAULT_PROFILE)
+            return f"{path}: InputPlumber's default profile again"
+    except dbus.DBusError as e:
+        logger.warning("[emulation] profile update failed on %s: %s", path, e)
     return ""
 
 
@@ -364,8 +386,10 @@ class Emulation(Module):
             self._after = asyncio.get_running_loop().create_task(self._after_event())
 
     async def _after_event(self) -> None:
-        for delay in AFTER_EVENT_S:
-            await asyncio.sleep(delay)
+        waited = 0.0
+        for at in AFTER_EVENT_S:
+            await asyncio.sleep(max(0.0, at - waited))
+            waited = at
             await self.reapply_if_enabled(force=True)
 
     async def _watchdog(self) -> None:
@@ -459,16 +483,30 @@ class Emulation(Module):
             changes.append(profile)
         return wanted, "; ".join(changes), False
 
-    async def revert(self) -> None:
-        """Back to the Deck controller if this module switched it away."""
-        if not self.cfg.get("applied") or self.blocked_by():
-            return
+    async def release(self, by: str) -> None:
+        """Another plugin drives controller emulation: remove only our Quick Access profile if loaded;
+        leave the target devices to that plugin."""
         async with self._lock:
-            applied, last, _ = await asyncio.to_thread(self._sync, DECK, self.cfg.get("applied"))
+            def _drop_profile() -> str:
+                path = composite_path()
+                return sync_profile(path, False) if path else ""
+
+            changed = await asyncio.to_thread(_drop_profile)
+            if changed:
+                logger.info("[emulation] %s drives controller emulation: %s", by, changed)
+
+    async def revert(self) -> None:
+        """Back to the Deck controller if this module switched it away (or remove our profile)."""
+        async with self._lock:
+            if self.blocked_by():
+                return
+            applied_cfg = self.cfg.get("applied")
+            applied, last, _ = await asyncio.to_thread(self._sync, DECK, applied_cfg)
             if applied is DEAD:  # a restart brings the Steam Deck controller back by itself
                 applied, last = None, f"{last}; InputPlumber restarted"
                 await inputplumber.restart(self.ctx.modules if self.ctx else {}, self.ctx.blocked if self.ctx else {})
-            self._record(applied, last or "back to the Steam Deck controller")
+            if applied_cfg or last:
+                self._record(applied, last or "back to the Steam Deck controller")
 
     async def uninstall(self) -> None:
         await self.revert()

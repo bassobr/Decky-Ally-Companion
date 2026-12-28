@@ -1057,7 +1057,25 @@ def test_the_quick_access_mapping_is_added_to_the_default_profile_only():
     out = emulation.with_qam_mapping(DEFAULT_PROFILE_YAML)
     assert out.count("name: Ally Companion") == 1 and "name: Default" not in out
     assert out.endswith(emulation.QAM_MAPPING) and "button: North" in out
+    # preserves indentation and stays inside mapping: even if another top-level key follows
+    with_trailing = DEFAULT_PROFILE_YAML + "target_devices:\n- xbox-elite\n"
+    out_trailing = emulation.with_qam_mapping(with_trailing)
+    assert out_trailing is not None and out_trailing.index("button: QuickAccess") < out_trailing.index("target_devices:")
+    indented = "version: 1\nname: Default\nmapping:\n  - name: A\n    source_event:\n      gamepad:\n        button: East\n"
+    out_indented = emulation.with_qam_mapping(indented)
+    assert out_indented is not None and "\n  - name: QuickAccess\n" in out_indented
+    assert emulation.with_qam_mapping("version: 1\nname: Default\n") is None  # no mapping block
     assert emulation.with_qam_mapping(DEFAULT_PROFILE_YAML.replace("name: Default", "name: Mine")) is None
     assert emulation.with_qam_mapping(out.replace("name: Ally Companion", "name: Default")) is None
     assert emulation.version_tuple("0.78.0") == (0, 78, 0) and emulation.version_tuple("v0.79") == (0, 79, 0)
     assert emulation.version_tuple("") is None
+
+
+def test_emulation_release_removes_only_its_profile(monkeypatch):
+    m, ip = _emulation(monkeypatch, {"mode": "xbox-elite"})
+    asyncio.run(m.apply())
+    assert ip.profile_name == emulation.PROFILE_NAME
+    calls_before = len(ip.calls)
+    asyncio.run(m.release("Handheld Daemon"))
+    assert ip.profile_name == "Default" and len(ip.calls) == calls_before  # targets untouched
+

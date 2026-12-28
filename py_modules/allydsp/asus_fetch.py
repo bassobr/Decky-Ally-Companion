@@ -141,28 +141,45 @@ def download(url: str, dest: str, expected_sha256: Optional[str] = None, expecte
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     total = expected_size or head_size(url)
     # -sS: no progress meter on stderr, which is read only after curl exits (a full pipe would stall it)
-    cmd = ["curl", "-fsSL", "--retry", "3", "--retry-delay", "2", "--connect-timeout", "15",
-           "--max-time", str(timeout), "--max-filesize", str(MAX_PACKAGE), "-A", USER_AGENT, "-C", "-", "-o", dest, url]
-    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=user_env())
-    last = -1.0
-    try:
-        while proc.poll() is None:
-            time.sleep(0.5)
-            if progress and total:
-                try:
-                    done = os.path.getsize(dest)
-                except OSError:
-                    done = 0
-                pct = min(99.0, 100.0 * done / total)
-                if pct - last >= 1.0:
-                    last = pct
-                    progress(pct, f"{done / 1e6:.1f} / {total / 1e6:.1f} MB")
-    except BaseException:  # cancelled (SIGTERM, cancel check): curl must not outlive the worker
-        proc.kill()
-        proc.wait()
-        raise
+    base_cmd = ["curl", "-fsSL", "--retry", "3", "--retry-delay", "2", "--connect-timeout", "15",
+                "--max-time", str(timeout), "--max-filesize", str(MAX_PACKAGE), "-A", USER_AGENT]
+
+    def _run_curl(resume: bool) -> subprocess.Popen:
+        cmd = base_cmd + (["-C", "-"] if resume else []) + ["-o", dest, url]
+        return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=user_env())
+
+    def _wait_curl(proc: subprocess.Popen) -> str:
+        last = -1.0
+        try:
+            while proc.poll() is None:
+                time.sleep(0.5)
+                if progress and total:
+                    try:
+                        done = os.path.getsize(dest)
+                    except OSError:
+                        done = 0
+                    pct = min(99.0, 100.0 * done / total)
+                    if pct - last >= 1.0:
+                        last = pct
+                        progress(pct, f"{done / 1e6:.1f} / {total / 1e6:.1f} MB")
+        except BaseException:  # cancelled (SIGTERM, cancel check): curl must not outlive the worker
+            proc.kill()
+            proc.wait()
+            raise
+        return (proc.stderr.read() if proc.stderr else "").strip()[-300:]
+
+    had_partial = os.path.exists(dest)
+    proc = _run_curl(resume=had_partial)
+    err = _wait_curl(proc)
+    if proc.returncode != 0 and had_partial:
+        # stale/oversized partial file (e.g. HTTP 416 / rc=33): start clean once
+        try:
+            os.unlink(dest)
+        except OSError:
+            pass
+        proc = _run_curl(resume=False)
+        err = _wait_curl(proc)
     if proc.returncode != 0:
-        err = (proc.stderr.read() if proc.stderr else "").strip()[-300:]
         raise RuntimeError(f"Download failed (curl rc={proc.returncode}): {err}")
     digest = sha256_file(dest)
     if digest.lower() != (expected_sha256 or "").lower():
@@ -307,7 +324,13 @@ def provenance() -> Optional[Dict[str, Any]]:
 
 def current_xml() -> Optional[str]:
     prov = provenance()
-    if not prov:
+    if not isinstance(prov, dict):
         return None
-    p = os.path.join(paths.DAX3_DIR, prov.get("xml_name", ""))
+    name = prov.get("xml_name")
+    if not isinstance(name, str) or name in ("", ".", "..") or os.path.basename(name) != name:
+        return None
+    p = os.path.join(paths.DAX3_DIR, name)
+    if os.geteuid() == 0:
+        from allycompanion import safefs
+        return p if safefs.stat_file(p) is not None else None
     return p if os.path.isfile(p) else None

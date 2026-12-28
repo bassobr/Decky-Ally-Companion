@@ -413,11 +413,15 @@ class Audio(Module):
 
     async def set_per_app(self, appId: str, entry: Optional[Dict[str, Any]] = None) -> None:  # noqa: N803
         app_id = str(appId)
+        if not dsp_settings.APP_ID.match(app_id):
+            raise ValueError(f"unexpected app id {appId!r}")
         s = self.dsp()
         per = s.setdefault("perApp", {})
         if entry is None:
             per.pop(app_id, None)
         else:
+            if not isinstance(entry, dict):
+                raise ValueError("preset entry must be an object")
             if not (dsp_settings.valid_profile(entry.get("profile")) and dsp_settings.valid_voicing(entry.get("voicing"))):
                 raise ValueError("invalid profile or voicing")
             per[app_id] = {"profile": entry["profile"], "voicing": entry["voicing"],
@@ -427,6 +431,8 @@ class Audio(Module):
             await self._apply_current()
 
     async def set_extras(self, extras: Dict[str, Any]) -> None:
+        if not isinstance(extras, dict):
+            raise ValueError("extras must be an object")
         s = self.dsp()
         old = dict(s["extras"])
         new = dict(old)

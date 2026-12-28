@@ -932,3 +932,162 @@ def test_a_conversion_where_every_preset_failed_is_an_error(tmp_path, monkeypatc
     monkeypatch.setattr(convert, "convert_one", lambda xml, profile, *a: disk_full(xml, profile, "") if profile != "game" else {})
     results = convert.convert_all(str(xml), "sink", {})  # some presets made it: a partial result, not an error
     assert results["game/balanced"] == "ok" and results["music/warm"].startswith("error")
+
+
+# ------------------------------------------------------------------ 0.7.3 review hardening
+
+def test_non_finite_and_bool_values_never_crash_fan_or_vibration():
+    with pytest.raises(ValueError):
+        fan.sanitize({"temps": [40] * 8, "pwm1": [float("inf")] * 8, "pwm2": [0] * 8})
+    with pytest.raises(ValueError):
+        fan.sanitize({"temps": [float("nan")] * 8, "pwm1": [0] * 8, "pwm2": [0] * 8})
+    m = _module(fan.Fan)
+    cfg = {"curves": {"balanced": {"temps": [40] * 8, "pwm1": [float("inf")] * 8, "pwm2": [0] * 8}}}
+    m.normalize(cfg)
+    assert cfg["curves"] == {}
+    assert vibration.clamp(True) == 0
+    assert vibration.clamp(float("inf")) == 0
+    assert vibration.clamp(float("nan")) == 0
+    assert vibration.clamp(120) == 100
+
+
+def test_fan_floor_enforces_exact_factory_breakpoints_above_85():
+    # PERF jumps to 198 PWM at 94 C (between 90 and 95); a custom curve with a point at 94 C must not dip below it
+    custom = {"temps": [48, 55, 58, 62, 66, 73, 94, 98], "pwm1": [0] * 8, "pwm2": [0] * 8}
+    floored = fan.apply_floor(custom, PERF)
+    assert fan.duty_at(floored, "pwm1", 94) >= fan.duty_at(PERF, "pwm1", 94) == 198
+    assert fan.duty_at(floored, "pwm2", 94) >= fan.duty_at(PERF, "pwm2", 94) == 201
+
+
+def test_current_xml_rejects_traversal_and_absolute_paths(tmp_path, monkeypatch):
+    monkeypatch.setattr(asus_fetch.paths, "DAX3_DIR", str(tmp_path))
+    target = tmp_path / "good.xml"
+    target.write_text("<device_data/>")
+    outside = tmp_path.parent / "outside.xml"
+    outside.write_text("<device_data/>")
+    monkeypatch.setattr(asus_fetch, "provenance", lambda: {"xml_name": "good.xml"})
+    assert asus_fetch.current_xml() == str(target)
+    for bad in ("../outside.xml", str(outside), "/etc/hosts", "..", ".", "", 123):
+        monkeypatch.setattr(asus_fetch, "provenance", lambda b=bad: {"xml_name": b})
+        assert asus_fetch.current_xml() is None
+
+
+def test_safefs_enforces_limit_and_tail_outside_home(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "HOME", str(tmp_path / "home"))
+    ext = tmp_path / "outside.log"
+    ext.write_bytes(b"0123456789")
+    assert safefs.read_bytes(str(ext), 4, tail=True) == b"6789"
+    with pytest.raises(safefs.Refused):
+        safefs.read_bytes(str(ext), 4)
+
+
+def test_ally_hid_rejects_oversized_packets():
+    from allycompanion import ally_hid
+    with pytest.raises(ValueError):
+        ally_hid.send_raw(b"\x5a" * 65)
+    with pytest.raises(ValueError):
+        ally_hid.send(0xD1, 0x06, b"\x00" * 61)
+
+
+def test_updater_prerelease_ordering_and_failed_download_cleanup(tmp_path, monkeypatch):
+    assert updater.is_newer("0.8.0", "0.8.0-rc1")
+    assert updater.is_newer("0.8.0-rc2", "0.8.0-rc1")
+    assert not updater.is_newer("0.8.0-rc1", "0.8.0")
+    staging = str(tmp_path / "staging")
+    monkeypatch.setattr(updater, "run", lambda *a, **kw: util.Result(28, "", "timeout"))
+    with pytest.raises(RuntimeError):
+        updater.download_verified({"artifact": "https://x/z.zip", "name": "Ally Companion",
+                                   "version": "9.9.9", "hash": "a" * 64}, staging)
+    assert not os.path.exists(staging)
+
+
+def test_audio_set_per_app_and_extras_validate_untrusted_inputs():
+    m = _module(audio.Audio)
+    with pytest.raises(ValueError):
+        asyncio.run(m.set_per_app("../evil", {"profile": "game", "voicing": "balanced"}))
+    with pytest.raises(ValueError):
+        asyncio.run(m.set_per_app("1234", "not-a-dict"))  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        asyncio.run(m.set_extras("not-a-dict"))  # type: ignore[arg-type]
+
+
+def test_backup_transient_excludes_runtime_state():
+    from allycompanion import backup
+    assert "applied" in backup.TRANSIENT["emulation"]
+    assert "steamCfgPrev" in backup.TRANSIENT["gyro"]
+
+
+def test_convert_all_raises_cancelled_on_cancel_callback(tmp_path, monkeypatch):
+    from allydsp import setup_flow
+    xml = tmp_path / "tuning.xml"
+    xml.write_text("<device_data/>")
+    monkeypatch.setattr(hardware, "lv2_check", lambda: {"calf": False})
+    with pytest.raises(setup_flow.Cancelled):
+        convert.convert_all(str(xml), "sink", {}, cancel=lambda: True)
+
+
+def test_vibration_rebind_does_not_error_when_strength_is_blocked_and_uninstall_closes_ff(monkeypatch):
+    monkeypatch.setattr(vibration, "REBIND_DELAYS_S", (0.0,))
+    m = _module(vibration.Vibration, {"enabled": True, "enhanced": False})
+    m.ctx.blocked = {"vibration.strength": "Ally Vibe Control"}
+    monkeypatch.setattr(m, "_sync_ff_filter", lambda force=False: None)
+    asyncio.run(m._rebind("resume"))
+    assert m.last_error == ""
+
+    closed = []
+
+    class FakeFf:
+        def close(self):
+            closed.append(1)
+
+    m2 = _module(vibration.Vibration, {"enabled": True, "enhanced": True})
+    m2._ff = FakeFf()
+    monkeypatch.setattr(m2, "_write_hw", lambda *a: (_ for _ in ()).throw(OSError("gone")))
+    asyncio.run(m2.uninstall())
+    assert closed == [1] and m2._ff is None
+
+
+def test_battery_full_loop_handles_transient_errors_and_cancellation(monkeypatch):
+    m = _module(battery.Battery, {"fullOnce": 80})
+    monkeypatch.setattr(battery, "FULL_ONCE_POLL_S", 0.0)
+    calls = {"n": 0}
+
+    def read_limit():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("transient dbus hiccup")
+        return -1
+
+    written = []
+
+    async def write_limit(level):
+        written.append(level)
+
+    monkeypatch.setattr(m, "_read_limit", read_limit)
+    monkeypatch.setattr(m, "_write_limit", write_limit)
+    monkeypatch.setattr(battery, "battery_info", lambda: {"status": "Full", "capacity": 100})
+    asyncio.run(m._full_loop())
+    assert calls["n"] == 2 and written == [80] and m.cfg["fullOnce"] is None
+
+
+def test_gyro_restart_uses_inputplumber_helper_and_tracks_restart_pending(home, tmp_path, monkeypatch):
+    stock = tmp_path / "stock.yaml"
+    stock.write_text("name: ASUS ROG Xbox Ally\nsource_devices:\n  - group: imu\n    iio:\n      mount_matrix:\n        x: [1, 0, 0]\n        y: [0, -1, 0]\n        z: [0, 0, -1]\n")
+    override = tmp_path / "override.yaml"
+    monkeypatch.setattr(gyro, "stock_path", lambda: str(stock))
+    monkeypatch.setattr(gyro, "override_path", lambda: str(override))
+    (home / ".local" / "share" / "Steam").mkdir(parents=True)
+    restarted = []
+
+    async def fake_restart(modules, blocked):
+        restarted.append(1)
+        return True, ""
+
+    monkeypatch.setattr(gyro.inputplumber, "restart", fake_restart)
+    m = _module(gyro.Gyro, {"enabled": True, "mode": "complex"})
+    asyncio.run(m.apply())
+    assert restarted == [1]
+    assert m.refine("applied", "", {"override": "current"})[0] == "restart_pending"
+    m.clear_restart_pending()
+    assert m.refine("applied", "", {"override": "current"}) == ("applied", "")
+
