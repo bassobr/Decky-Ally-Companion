@@ -10,8 +10,10 @@ win.btoa = (s: string) => Buffer.from(s, "binary").toString("base64");
 import { applyControllerArt, revertControllerArt } from "../../src/controllerArt";
 import { emulationKind, emulationLabel } from "../../src/emulationModes";
 import { applyLayoutPatch, revertLayoutPatch } from "../../src/layoutPatch";
+import { formatVram } from "../../src/components/LiveValues";
 import { isActive, partBlockedBy, stateLine } from "../../src/components/ModuleRow";
 import { hslToHex } from "../../src/pages/Lighting";
+import { clampOrderedPpt } from "../../src/pages/Power";
 import { readLaunchOptions, writeLaunchOptions } from "../../src/steamLaunchOptions";
 import { warnings } from "../../src/status";
 import type { ModuleStatus, PluginState } from "../../src/types";
@@ -195,6 +197,19 @@ describe("status, colors, and helpers", () => {
     assert.ok(w.some((x) => x.includes("HueSync")));
     assert.ok(w.some((x) => x === "2 news"));
     assert.ok(w.some((x) => x.includes("Gyro: restart Steam to apply")));
+  });
+  it("formats VRAM/GTT telemetry and clamps ordered PPT values", () => {
+    assert.equal(formatVram(undefined), null);
+    assert.equal(formatVram({ vramTotalMiB: 8192, vramUsedMiB: 1024, gttTotalMiB: 8192, gttUsedMiB: 256 }),
+      "1024 / 8192 MiB · GTT 256 / 8192 MiB");
+
+    const bounds = {
+      spl: { min: 7, max: 35, default: 35, current: 25 },
+      sppt: { min: 14, max: 45, default: 45, current: 30 },
+      fppt: { min: 19, max: 55, default: 55, current: 35 },
+    };
+    assert.deepEqual(clampOrderedPpt({ spl: 32, sppt: 20, fppt: 25 }, "spl", bounds), { spl: 32, sppt: 32, fppt: 32 });
+    assert.deepEqual(clampOrderedPpt({ spl: 30, sppt: 35, fppt: 22 }, "fppt", bounds), { spl: 22, sppt: 22, fppt: 22 });
   });
 });
 

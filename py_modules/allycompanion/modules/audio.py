@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
+import struct
 import subprocess
 import threading
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -355,7 +357,57 @@ class Audio(Module):
 
     def actions(self):
         return {"run_setup": self.run_setup, "cancel_setup": self.cancel_setup, "set_global": self.set_global,
-                "set_per_app": self.set_per_app, "set_extras": self.set_extras}
+                "set_per_app": self.set_per_app, "set_extras": self.set_extras, "test_speakers": self.test_speakers}
+
+    @staticmethod
+    def _stereo_test_pcm(channel: str = "both", rate: int = 48000) -> bytes:
+        """Gentle fade-enveloped stereo s16le chime (Left 440 Hz, Right 554.37 Hz) with zero DC pop."""
+        if channel not in ("both", "left", "right"):
+            raise ValueError(f"unknown speaker test channel {channel!r}")
+        amp = 0.22 * 32767.0
+        out = bytearray()
+
+        def tone(freq: float, dur_s: float, left: bool, right: bool) -> None:
+            n = int(rate * dur_s)
+            fade = max(1, int(rate * 0.02))
+            for i in range(n):
+                env = 1.0
+                if i < fade:
+                    env = 0.5 * (1.0 - math.cos(math.pi * i / fade))
+                elif i >= n - fade:
+                    env = 0.5 * (1.0 - math.cos(math.pi * (n - 1 - i) / fade))
+                s = int(amp * env * math.sin(2.0 * math.pi * freq * i / rate))
+                out.extend(struct.pack("<hh", s if left else 0, s if right else 0))
+
+        def silence(dur_s: float) -> None:
+            out.extend(bytes(int(rate * dur_s) * 4))
+
+        if channel == "left":
+            tone(440.0, 0.35, True, False)
+        elif channel == "right":
+            tone(554.37, 0.35, False, True)
+        else:
+            tone(440.0, 0.30, True, False)
+            silence(0.12)
+            tone(554.37, 0.30, False, True)
+        return bytes(out)
+
+    async def test_speakers(self, channel: str = "both") -> None:
+        pcm = self._stereo_test_pcm(channel)
+
+        def _play() -> None:
+            cmd = ["pw-cat", "--playback", "--raw", "--rate", "48000", "--channels", "2", "--format", "s16", "-"]
+            try:
+                p = subprocess.run(cmd, input=pcm, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   timeout=5, env=user_env(), **_drop_kwargs())  # type: ignore[arg-type]
+            except FileNotFoundError as e:
+                raise RuntimeError("pw-cat not found") from e
+            if p.returncode != 0:
+                err = p.stderr.decode("utf-8", errors="replace").strip()
+                raise RuntimeError(f"speaker test failed (rc={p.returncode}): {err or 'pw-cat error'}")
+
+        async with self._lock:
+            await asyncio.to_thread(_play)
 
     # ------------------------------------------------------------- presets
     async def _reconcile(self) -> None:

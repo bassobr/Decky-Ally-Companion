@@ -72,6 +72,10 @@ function Presets({ m }: { m: ModuleStatus<AudioDetails> }) {
           onChange={(o) => void mod.action("audio", "set_global", { profile: o.data, voicing: g.voicing })} />
         <DropdownItem label="Voicing" rgOptions={voicings} selectedOption={g.voicing}
           onChange={(o) => void mod.action("audio", "set_global", { profile: g.profile, voicing: o.data })} />
+        <ButtonItem layout="below" description="Plays a gentle left-then-right stereo chime to verify speaker balance and DSP tuning."
+          onClick={() => void mod.action("audio", "test_speakers", { channel: "both" })}>
+          Test speakers (L / R)
+        </ButtonItem>
       </DialogControlsSection>
       <DialogControlsSection>
         <DialogControlsSectionHeader>{appId ? `This game: ${appName(appId)}` : "Per game"}</DialogControlsSectionHeader>

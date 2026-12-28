@@ -258,11 +258,15 @@ class Vibration(Module):
             self._sync_ff_filter()
             raise OSError(error)
 
-    async def test(self, duration_ms: int = 500) -> None:
+    async def test(self, duration_ms: int = 500, side: str = "both") -> None:
         """A short FF_RUMBLE so the current intensity can be felt. 0xC800 goes out as magnitude
-        100, the MCU's full scale; 0xFFFF would be sent as 127 and buzz with Enhanced Vibration."""
+        100, the MCU's full scale; 0xFFFF would be sent as 127 and buzz with Enhanced Vibration.
+        `side`: 'both', 'left' (strong/low-freq grip motor) or 'right' (weak/high-freq grip motor)."""
+        if side not in ("both", "left", "right"):
+            raise ValueError(f"unknown vibration test side {side!r}")
         duration = clamp(duration_ms, 100, 2000)
-        strong = weak = 100 * 512
+        strong = 100 * 512 if side in ("both", "left") else 0
+        weak = 100 * 512 if side in ("both", "right") else 0
 
         def _ev(effect_id: int, value: int) -> bytes:
             t = time.time()

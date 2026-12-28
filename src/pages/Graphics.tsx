@@ -1,11 +1,69 @@
-import { ButtonItem, DialogBody, DialogControlsSection, DialogControlsSectionHeader, Field, Navigation, ProgressBarWithInfo, ToggleField } from "@decky/ui";
+import { ButtonItem, DialogBody, DialogControlsSection, DialogControlsSectionHeader, DropdownItem, Field, Navigation, ProgressBarWithInfo, ToggleField } from "@decky/ui";
 import { toaster } from "@decky/api";
 import { useState } from "react";
-import { InfoField, isActive, TakenField } from "../components/ModuleRow";
+import { formatVram } from "../components/LiveValues";
+import { InfoField, isActive, ModuleToggle, TakenField } from "../components/ModuleRow";
+import { useLive } from "../hooks/useLive";
 import { readLaunchOptions, writeLaunchOptions } from "../steamLaunchOptions";
 import { confirm } from "../steamRestart";
 import { mod, useModule } from "../store";
-import type { Fsr4Details, Fsr4Game, ModuleStatus } from "../types";
+import type { DisplayDetails, Fsr4Details, Fsr4Game, ModuleStatus } from "../types";
+
+const VARI_BRIGHT_LEVELS = [
+  { data: 0, label: "0 · Off (best colour accuracy)" },
+  { data: 1, label: "1 · Minimal" },
+  { data: 2, label: "2 · Normal" },
+  { data: 3, label: "3 · High" },
+  { data: 4, label: "4 · Maximum (strongest power saving)" },
+];
+
+function DisplaySection({ m }: { m: ModuleStatus<DisplayDetails> }) {
+  const d = m.details;
+  const live = useLive();
+  const vram = live?.vram ?? d.vram;
+  const vramText = formatVram(vram);
+  const active = isActive(m);
+  const locked = !!d.variBrightLocked;
+  const split = !!d.splitAcBattery;
+  return (
+    <DialogControlsSection>
+      <DialogControlsSectionHeader>Display &amp; VRAM</DialogControlsSectionHeader>
+      {locked ? (
+        <Field focusable label="AMD Vari-Bright (Panel Power Saver)"
+          description={d.variBrightReason || "Unavailable while the compositor owns AMD ABM."}>
+          Locked
+        </Field>
+      ) : (
+        <ModuleToggle m={m} label="AMD Vari-Bright (Panel Power Saver)"
+          description="Adaptive backlight and contrast management on the built-in display to save battery power."
+          onChange={(on) => void mod.enable("display", on)} />
+      )}
+      {active && !locked && m.enabled && (
+        <>
+          <ToggleField label="Different levels for AC and battery" checked={split}
+            description={d.onAc === true ? "Currently on AC power." : d.onAc === false ? "Currently on battery." : undefined}
+            onChange={(v) => void mod.options("display", { splitAcBattery: v })} />
+          {!split ? (
+            <DropdownItem label="Vari-Bright level" rgOptions={VARI_BRIGHT_LEVELS} selectedOption={d.variBright ?? 0}
+              onChange={(o) => void mod.options("display", { variBright: o.data })} />
+          ) : (
+            <>
+              <DropdownItem label="Level on AC power" rgOptions={VARI_BRIGHT_LEVELS} selectedOption={d.variBrightAc ?? 0}
+                onChange={(o) => void mod.options("display", { variBrightAc: o.data })} />
+              <DropdownItem label="Level on battery" rgOptions={VARI_BRIGHT_LEVELS} selectedOption={d.variBrightBattery ?? 2}
+                onChange={(o) => void mod.options("display", { variBrightBattery: o.data })} />
+            </>
+          )}
+        </>
+      )}
+      {vramText && (
+        <Field focusable label="VRAM / GTT" description="Dedicated UMA VRAM size is configured in BIOS; Linux cannot resize it at runtime.">
+          {vramText}
+        </Field>
+      )}
+    </DialogControlsSection>
+  );
+}
 
 function gameDescription(g: Fsr4Game): string {
   const parts: string[] = [];
@@ -215,32 +273,29 @@ function Games({ m }: { m: ModuleStatus<Fsr4Details> }) {
 }
 
 export function Graphics() {
+  const disp = useModule("display");
   const m = useModule("fsr4");
-  if (!m) return null;
-  if (m.state === "blocked" && m.blockedBy) {
-    return (
-      <DialogBody>
+  return (
+    <DialogBody>
+      {disp && <DisplaySection m={disp} />}
+      {m && m.state === "blocked" && m.blockedBy && (
         <DialogControlsSection>
           <DialogControlsSectionHeader>AMD FSR 4</DialogControlsSectionHeader>
           <TakenField label="AMD FSR 4 upgrade" by={m.blockedBy} />
         </DialogControlsSection>
-      </DialogBody>
-    );
-  }
-  if (!isActive(m)) {
-    return (
-      <DialogBody>
+      )}
+      {m && !(m.state === "blocked" && m.blockedBy) && !isActive(m) && (
         <DialogControlsSection>
           <DialogControlsSectionHeader>AMD FSR 4</DialogControlsSectionHeader>
           <Field focusable label="Not available on this device" description={m.message} />
         </DialogControlsSection>
-      </DialogBody>
-    );
-  }
-  return (
-    <DialogBody>
-      <Library m={m} />
-      <Games m={m} />
+      )}
+      {m && isActive(m) && (
+        <>
+          <Library m={m} />
+          <Games m={m} />
+        </>
+      )}
     </DialogBody>
   );
 }

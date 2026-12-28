@@ -41,6 +41,10 @@ const MOCKS = {
     export const DialogControlsSectionHeader = () => null;
     export const DropdownItem = () => null;
     export const Field = () => null;
+    export const Focusable = () => null;
+    export const PanelSection = () => null;
+    export const PanelSectionRow = () => null;
+    export const ProgressBarWithInfo = () => null;
     export const SliderField = () => null;
     export const ToggleField = () => null;
   `,

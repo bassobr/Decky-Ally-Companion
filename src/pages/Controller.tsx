@@ -84,9 +84,19 @@ function Vibration({ m }: { m: ModuleStatus<VibrationDetails> }) {
         </>
       )}
       {usable && (
-        <ButtonItem layout="below" onClick={() => void mod.action("vibration", "test", { duration_ms: 500 })}>
-          Test vibration
-        </ButtonItem>
+        <>
+          <ButtonItem layout="below" onClick={() => void mod.action("vibration", "test", { duration_ms: 500, side: "both" })}>
+            Test both grips
+          </ButtonItem>
+          <ButtonItem layout="inline" label="Left grip motor"
+            onClick={() => void mod.action("vibration", "test", { duration_ms: 450, side: "left" })}>
+            Test
+          </ButtonItem>
+          <ButtonItem layout="inline" label="Right grip motor"
+            onClick={() => void mod.action("vibration", "test", { duration_ms: 450, side: "right" })}>
+            Test
+          </ButtonItem>
+        </>
       )}
       {usable && d.enhancedSupported && (
         <ToggleField label="Enhanced Vibration" checked={!!d.enhanced}
@@ -200,8 +210,9 @@ export function Controller() {
         </ButtonItem>
       </DialogControlsSection>
       <DialogControlsSection>
-        <DialogControlsSectionHeader>Sticks and buttons</DialogControlsSectionHeader>
+        <DialogControlsSectionHeader>Sticks, calibration &amp; buttons</DialogControlsSectionHeader>
         <InfoField label="Deadzones, response curves, remapping" value="Steam Input, per game" />
+        <InfoField label="Stick &amp; button input test" value="Steam Settings → Controller → Test Device Inputs" />
       </DialogControlsSection>
     </DialogBody>
   );

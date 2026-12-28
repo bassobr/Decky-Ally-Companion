@@ -1,15 +1,18 @@
 import { ButtonItem, DialogBody, DialogControlsSection, DialogControlsSectionHeader, DropdownItem, Field, SliderField, ToggleField } from "@decky/ui";
+import { toaster } from "@decky/api";
 import { useEffect, useState } from "react";
 import { appName } from "../appWatcher";
 import { type Curve, CurveEditor } from "../components/CurveEditor";
 import { isActive, partBlockedBy, TakenField } from "../components/ModuleRow";
 import { useDebounced } from "../hooks/useDebounced";
+import { openPage } from "../navigation";
 import { confirm } from "../steamRestart";
 import { mod, usePluginState } from "../store";
-import type { AudioDetails, GameProfile, PerAppPreset } from "../types";
+import type { AudioDetails, GameProfile, Option, PerAppPreset } from "../types";
 import { presetLabel } from "./Audio";
 import { EMULATION_MODES, emulationLabel } from "../emulationModes";
 import { MODES, pickColor, Swatch } from "./Lighting";
+import { GPU_LEVEL_LABELS } from "./Power";
 
 const LIGHT_MODES = MODES.filter((m) => m.data !== "battery");
 
@@ -21,6 +24,8 @@ function summary(e: GameProfile | undefined, audioEntry: PerAppPreset | undefine
   if (e?.lighting) parts.push(`light ${e.lighting.mode}${e.lighting.color ? ` ${e.lighting.color}` : ""}`);
   if (e?.vibration) parts.push(`vibration ${e.vibration.left} %`);
   if (e?.performance) parts.push(e.performance.profile);
+  if (e?.ppt) parts.push(`PPT ${e.ppt.spl}/${e.ppt.sppt}/${e.ppt.fppt} W`);
+  if (e?.gpu) parts.push(`GPU ${e.gpu.level === "manual" && e.gpu.clockMHz ? `${e.gpu.clockMHz} MHz` : e.gpu.level}`);
   if (e?.cpuBoost) parts.push(`boost ${e.cpuBoost.boost ? "on" : "off"}`);
   if (e?.fan) parts.push("own fan curve");
   return parts.join(" · ");
@@ -32,10 +37,11 @@ const BOOST = [
   { data: "on", label: "On (faster)" },
 ];
 
-/** Performance profile, CPU boost and fan curve while this game runs. */
+/** Performance profile, PPT limits, GPU clock, CPU boost and fan curve while this game runs. */
 function Performance({ appId, entry, set }: { appId: string; entry: GameProfile; set: (part: string, values: unknown) => void }) {
   const s = usePluginState().state;
   const prof = s?.modules.profiles;
+  const power = s?.modules.power;
   const boost = s?.modules.cpu_boost;
   const fan = s?.modules.fan;
   const profiles: string[] = prof?.details.performanceProfiles ?? [];
@@ -44,6 +50,28 @@ function Performance({ appId, entry, set }: { appId: string; entry: GameProfile;
   const curve: Curve | null = entry.fan?.curve ?? fan?.details.curve ?? null;
   const floor = fan?.details.floorFromC ?? 85;
   const perfBy = partBlockedBy(prof, "performance");
+  const powerBy = power?.blockedBy;
+  const pptBounds = power?.details.pptBounds;
+  const basePpt = entry.ppt ?? power?.details.pptEffective ?? power?.details.ppt ?? { spl: 25, sppt: 30, fppt: 35 };
+  const [spl, setSpl] = useState<number>(basePpt.spl);
+  const [sppt, setSppt] = useState<number>(basePpt.sppt);
+  const [fppt, setFppt] = useState<number>(basePpt.fppt);
+  const [gpuClk, setGpuClk] = useState<number>(entry.gpu?.clockMHz ?? power?.details.gpuClockMHz ?? 1600);
+  useEffect(() => { setSpl(basePpt.spl); setSppt(basePpt.sppt); setFppt(basePpt.fppt); }, [basePpt.spl, basePpt.sppt, basePpt.fppt]);
+  useEffect(() => setGpuClk(entry.gpu?.clockMHz ?? power?.details.gpuClockMHz ?? 1600), [entry.gpu?.clockMHz, power?.details.gpuClockMHz]);
+  const sendPpt = useDebounced((v: { spl: number; sppt: number; fppt: number }) => set("ppt", v));
+  const sendGpuClk = useDebounced((clk: number) => set("gpu", { level: "manual", clockMHz: clk }));
+  const gpuLevels = (power?.details.gpuAvailableLevels ?? []).map((lvl) => ({ data: lvl, label: GPU_LEVEL_LABELS[lvl] ?? lvl }));
+  const updatePpt = (k: "spl" | "sppt" | "fppt", val: number) => {
+    let nSpl = k === "spl" ? val : spl;
+    let nSppt = k === "sppt" ? val : sppt;
+    let nFppt = k === "fppt" ? val : fppt;
+    if (k === "spl") { nSppt = Math.max(nSppt, nSpl); nFppt = Math.max(nFppt, nSppt); }
+    else if (k === "sppt") { nSpl = Math.min(nSpl, nSppt); nFppt = Math.max(nFppt, nSppt); }
+    else { nSppt = Math.min(nSppt, nFppt); nSpl = Math.min(nSpl, nSppt); }
+    setSpl(nSpl); setSppt(nSppt); setFppt(nFppt);
+    sendPpt({ spl: nSpl, sppt: nSppt, fppt: nFppt });
+  };
   return (
     <>
       {profiles.length > 0 && perfBy && <TakenField label="Performance profile" by={perfBy} />}
@@ -52,6 +80,42 @@ function Performance({ appId, entry, set }: { appId: string; entry: GameProfile;
           ...profiles.map((p) => ({ data: p, label: p }))]} selectedOption={perf}
           description={perf !== "default" && perf !== "performance" ? "Steam's TDP limit only works in the performance profile." : undefined}
           onChange={(o) => set("performance", o.data === "default" ? null : { profile: o.data })} />
+      )}
+      {power && power.details.pptSupported && powerBy && <TakenField label="Own TDP / PPT limits" by={powerBy} />}
+      {power && power.details.pptSupported && !powerBy && (
+        <>
+          <ToggleField label="Own TDP / PPT limits" checked={!!entry.ppt}
+            description="Sets SPL, SPPT and FPPT while this game runs."
+            onChange={(on) => { if (!on) sendPpt.cancel(); set("ppt", on ? { spl, sppt, fppt } : null); }} />
+          {entry.ppt && (
+            <>
+              <SliderField label="SPL (sustained)" value={spl} min={pptBounds?.spl?.min ?? 7} max={pptBounds?.spl?.max ?? 35}
+                step={1} showValue valueSuffix=" W" onChange={(v) => updatePpt("spl", v)} />
+              <SliderField label="SPPT (2-min boost)" value={sppt} min={pptBounds?.sppt?.min ?? 14} max={pptBounds?.sppt?.max ?? 45}
+                step={1} showValue valueSuffix=" W" onChange={(v) => updatePpt("sppt", v)} />
+              <SliderField label="FPPT (10-sec boost)" value={fppt} min={pptBounds?.fppt?.min ?? 19} max={pptBounds?.fppt?.max ?? 55}
+                step={1} showValue valueSuffix=" W" onChange={(v) => updatePpt("fppt", v)} />
+            </>
+          )}
+        </>
+      )}
+      {power && power.details.gpuSupported && gpuLevels.length > 0 && !powerBy && (
+        <>
+          <DropdownItem label="GPU performance level"
+            rgOptions={[{ data: "default", label: "As set on the Power page" }, ...gpuLevels]}
+            selectedOption={entry.gpu?.level ?? "default"}
+            onChange={(o) => {
+              if (o.data === "default") { sendGpuClk.cancel(); set("gpu", null); }
+              else if (o.data === "manual") set("gpu", { level: "manual", clockMHz: gpuClk });
+              else set("gpu", { level: o.data });
+            }} />
+          {entry.gpu?.level === "manual" && (
+            <SliderField label="Manual GPU clock" value={gpuClk}
+              min={power.details.gpuClockMinMHz ?? 600} max={power.details.gpuClockMaxMHz ?? 2900}
+              step={50} showValue valueSuffix=" MHz"
+              onChange={(v) => { setGpuClk(v); sendGpuClk(v); }} />
+          )}
+        </>
       )}
       {boost && isActive(boost) && (
         <DropdownItem label="CPU boost" rgOptions={BOOST} selectedOption={boostSel}
@@ -73,17 +137,46 @@ function Performance({ appId, entry, set }: { appId: string; entry: GameProfile;
   );
 }
 
-function ThisGame({ appId }: { appId: string }) {
+/** Inline Dolby speaker preset editor inside the unified game profile hub. */
+function GameAudio({ appId, name }: { appId: string; name: string }) {
+  const audio = usePluginState().state?.modules.audio;
+  if (!audio || !isActive(audio) || !audio.details.setup?.done) return null;
+  const d = audio.details;
+  const per = d.perApp?.[appId];
+  const g = d.global;
+  const profiles = (d.profiles ?? []).map((p: Option) => ({ data: p.id, label: p.label }));
+  const voicings = (d.voicings ?? []).map((v: Option) => ({ data: v.id, label: v.label }));
+  const setPer = (entry: unknown) => void mod.action("audio", "set_per_app", { appId, entry });
+  return (
+    <>
+      <ToggleField label="Own speaker preset" checked={!!per}
+        description={per ? presetLabel(d, per) : `Default (${presetLabel(d, g)})`}
+        onChange={(on) => setPer(on ? { profile: g?.profile ?? "game", voicing: g?.voicing ?? "balanced", enabled: true, name } : null)} />
+      {per && (
+        <>
+          <DropdownItem label="Speaker profile" rgOptions={profiles} selectedOption={per.profile}
+            onChange={(o) => setPer({ ...per, profile: o.data, name })} />
+          <DropdownItem label="Speaker voicing" rgOptions={voicings} selectedOption={per.voicing}
+            onChange={(o) => setPer({ ...per, voicing: o.data, name })} />
+        </>
+      )}
+    </>
+  );
+}
+
+function GameEditor({ appId, label, isRunning, onClose, onRemove }: {
+  appId: string; label: string; isRunning: boolean; onClose?: () => void; onRemove?: () => void;
+}) {
   const s = usePluginState().state;
   const prof = s?.modules.profiles;
   const light = s?.modules.lighting;
   const vib = s?.modules.vibration;
   const emu = s?.modules.emulation;
+  const audio = s?.modules.audio;
   const fsr4 = s?.modules.fsr4;
   const fsr4Game = fsr4?.details.games?.find((g) => g.appId === appId);
   const entry: GameProfile = prof?.details.apps?.[appId] ?? {};
-  const name = appName(appId);
-  const set = (part: string, values: unknown) => void mod.action("profiles", "set_app", { appId, part, values, name });
+  const set = (part: string, values: unknown) => void mod.action("profiles", "set_app", { appId, part, values, name: label });
   const l = entry.lighting;
   // the game's own value, else the current one: switching a part on starts from what is set now
   const brightNow = l?.brightness ?? light?.details.brightness ?? 60;
@@ -99,10 +192,27 @@ function ThisGame({ appId }: { appId: string }) {
     if (entry.vibration) set("vibration", { left: v, right: v });
   });
   const baseLight = () => ({ mode: light?.details.mode ?? "static", color: light?.details.color ?? "#ffffff",
-    color2: light?.details.color2 ?? "#000000", brightness: light?.details.brightness ?? 60, speed: light?.details.speed ?? "medium" });
+    color2: light?.details.color2 ?? "#000000", perZone: light?.details.perZone ?? false,
+    zones: light?.details.zones, brightness: light?.details.brightness ?? 60, speed: light?.details.speed ?? "medium" });
+
+  const captureCurrent = async () => {
+    const r = await mod.action("profiles", "capture_current", { appId, name: label });
+    if (r.ok && audio && isActive(audio) && audio.details.setup?.done && audio.details.global) {
+      await mod.action("audio", "set_per_app", {
+        appId,
+        entry: { profile: audio.details.global.profile, voicing: audio.details.global.voicing, enabled: true, name: label },
+      });
+    }
+    if (r.ok) toaster.toast({ title: "Game profiles", body: `Captured active settings for ${label}` });
+  };
+
   return (
     <DialogControlsSection>
-      <DialogControlsSectionHeader>{`This game: ${name}`}</DialogControlsSectionHeader>
+      <DialogControlsSectionHeader>{isRunning ? `Running game: ${label}` : `Editing: ${label}`}</DialogControlsSectionHeader>
+      <ButtonItem layout="below" description="Snapshots active controller mode, lighting, vibration, power/PPT, GPU, CPU boost and speaker preset into this game's profile."
+        onClick={() => void captureCurrent()}>
+        Capture active settings
+      </ButtonItem>
       {emu && emu.supported && emu.blockedBy && <TakenField label="Controller type" by={emu.blockedBy} />}
       {emu && emu.supported && !emu.blockedBy && (
         <DropdownItem label="Controller type" selectedOption={entry.controller?.mode ?? "default"}
@@ -111,6 +221,7 @@ function ThisGame({ appId }: { appId: string }) {
             ...EMULATION_MODES.map((x) => ({ data: x.data, label: x.label }))]}
           onChange={(o) => set("controller", o.data === "default" ? null : { mode: o.data })} />
       )}
+      <GameAudio appId={appId} name={label} />
       {light && isActive(light) && (
         <>
           <ToggleField label="Own lighting" checked={!!l} description={!light.enabled ? "Lighting control is off on the Lighting page." : undefined}
@@ -145,12 +256,20 @@ function ThisGame({ appId }: { appId: string }) {
       )}
       <Performance appId={appId} entry={entry} set={set} />
       {fsr4 && isActive(fsr4) && fsr4Game && (
-        <Field focusable label="AMD FSR 4"
+        <ButtonItem layout="inline" label="AMD FSR 4"
           description={fsr4Game.enabled
-            ? (fsr4Game.verdict === "ok" ? `Enabled · ${fsr4Game.reason}` : "Enabled · configure on the Graphics page.")
-            : "Compatible (DX12 FSR 3.1+) · enable on the Graphics page."} />
+            ? (fsr4Game.verdict === "ok" ? `Enabled · ${fsr4Game.reason}` : "Enabled")
+            : "Compatible (DX12 FSR 3.1+)"}
+          onClick={() => openPage("graphics")}>
+          Graphics
+        </ButtonItem>
       )}
-      <Field focusable label="Sound" description="Per-game speaker presets are set on the Audio page or in the Quick Access panel." />
+      {onRemove && (
+        <ButtonItem layout="below" onClick={onRemove}>Remove saved settings for {label}</ButtonItem>
+      )}
+      {onClose && (
+        <ButtonItem layout="below" onClick={onClose}>Close editor</ButtonItem>
+      )}
     </DialogControlsSection>
   );
 }
@@ -159,6 +278,7 @@ export function Profiles() {
   const s = usePluginState().state;
   const prof = s?.modules.profiles;
   const audio = s?.modules.audio;
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   if (!prof) return null;
   const appId: string | null = prof.details.runningApp ?? null;
   const apps: Record<string, GameProfile> = prof.details.apps ?? {};
@@ -167,15 +287,25 @@ export function Profiles() {
     if (!(await confirm("Remove game settings", `Remove the saved settings for ${label}?`, "Remove"))) return;
     await mod.action("profiles", "remove_app", { appId: id });
     if (audioApps[id]) await mod.action("audio", "set_per_app", { appId: id, entry: null });
+    if (selectedId === id) setSelectedId(null);
   };
   const ids = Array.from(new Set([...Object.keys(apps), ...Object.keys(audioApps)])).filter((id) => id !== appId);
+  const editingId = selectedId && selectedId !== appId && (apps[selectedId] || audioApps[selectedId]) ? selectedId : null;
+  const editingLabel = editingId ? (apps[editingId]?.name || audioApps[editingId]?.name || appName(editingId)) : "";
   return (
     <DialogBody>
-      {appId ? <ThisGame appId={appId} /> : (
+      {appId ? (
+        <GameEditor appId={appId} label={appName(appId)} isRunning={true} />
+      ) : !editingId ? (
         <DialogControlsSection>
           <Field focusable label="No game is running"
-            description="Start a game and open this page to give it its own controller type, lighting, vibration, performance profile, CPU boost and fan curve." />
+            description="Start a game to create a profile (or capture your active settings), or pick any saved game below to edit its settings." />
         </DialogControlsSection>
+      ) : null}
+      {editingId && (
+        <GameEditor appId={editingId} label={editingLabel} isRunning={false}
+          onClose={() => setSelectedId(null)}
+          onRemove={() => void remove(editingId, editingLabel)} />
       )}
       <DialogControlsSection>
         <DialogControlsSectionHeader>Saved games</DialogControlsSectionHeader>
@@ -185,8 +315,8 @@ export function Profiles() {
           const label = apps[id]?.name || audioEntry?.name || appName(id);
           return (
             <ButtonItem key={id} layout="inline" label={label} description={summary(apps[id], audioEntry, audio?.details ?? {})}
-              onClick={() => void remove(id, label)}>
-              Remove
+              onClick={() => setSelectedId(editingId === id ? null : id)}>
+              {editingId === id ? "Editing" : "Edit"}
             </ButtonItem>
           );
         })}

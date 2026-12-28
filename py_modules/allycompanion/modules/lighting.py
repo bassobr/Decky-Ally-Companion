@@ -20,7 +20,7 @@ import math
 import os
 import re
 import threading
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from .. import ally_hid, sysfs
 from ..log import logger
@@ -28,7 +28,9 @@ from ..module import Module, cancel_task
 from .battery import BAT
 
 LED_DIR = "sys/class/leds/ally:rgb:joystick_rings"
+SLEEP_ANIM = f"{LED_DIR}/sleep_animation"
 ZONES = 4
+XPAD_RGB_SET = 0x08
 MODES = ("off", "static", "breathing", "cycle", "rainbow", "battery")
 EC_MODES = {"static": 0x00, "breathing": 0x01, "cycle": 0x02, "rainbow": 0x03}
 SPEEDS = {"low": 0xE1, "medium": 0xEB, "high": 0xF5}
@@ -56,9 +58,23 @@ def clean_values(values: Any) -> Dict[str, Any]:
         m = _HEX.match(values[k]) if isinstance(values.get(k), str) else None
         if m:
             out[k] = "#" + m.group(1).lower()
-    b = values.get("brightness")
-    if isinstance(b, (int, float)) and not isinstance(b, bool) and math.isfinite(b):
-        out["brightness"] = max(0, min(100, int(b)))
+    if isinstance(values.get("perZone"), bool):
+        out["perZone"] = values["perZone"]
+    zones = values.get("zones")
+    if isinstance(zones, list) and len(zones) == ZONES:
+        cleaned_zones: List[str] = []
+        for z in zones:
+            m = _HEX.match(z) if isinstance(z, str) else None
+            if m:
+                cleaned_zones.append("#" + m.group(1).lower())
+        if len(cleaned_zones) == ZONES:
+            out["zones"] = cleaned_zones
+    for k in ("brightness", "batteryBrightness"):
+        b = values.get(k)
+        if isinstance(b, (int, float)) and not isinstance(b, bool) and math.isfinite(b):
+            out[k] = max(0, min(100, int(b)))
+    if isinstance(values.get("dimOnBattery"), bool):
+        out["dimOnBattery"] = values["dimOnBattery"]
     if values.get("speed") in SPEEDS:
         out["speed"] = values["speed"]
     return out
@@ -95,8 +111,19 @@ class Lighting(Module):
     id = "lighting"
     title = "Lighting"
     toggle = True
-    defaults = {"enabled": False, "mode": "static", "color": "#ff0040", "color2": "#000000", "brightness": 60,
-                "speed": "medium"}
+    defaults: Dict[str, Any] = {
+        "enabled": False,
+        "mode": "static",
+        "color": "#ff0040",
+        "color2": "#000000",
+        "perZone": False,
+        "zones": ["#ff0040", "#ff0040", "#ff0040", "#ff0040"],
+        "brightness": 60,
+        "dimOnBattery": False,
+        "batteryBrightness": 20,
+        "speed": "medium",
+        "sleepAnimation": None,
+    }
 
     def __init__(self) -> None:
         super().__init__()
@@ -104,18 +131,50 @@ class Lighting(Module):
         self._resume_task: Optional[asyncio.Task] = None
         self._override: Dict[str, Any] = {}  # per-game values from the profiles module
         self._shown = ""
+        self._last_ac: Optional[bool] = None
         self._hw_lock = threading.Lock()  # one packet sequence to the MCU at a time, whichever thread
 
     # ------------------------------------------------------------- settings
     def normalize(self, cfg: Dict[str, Any]) -> None:
         clean = clean_values(cfg)
-        for k in ("mode", "color", "color2", "brightness", "speed"):
-            cfg[k] = clean.get(k, self.defaults[k])
+        for k in ("mode", "color", "color2", "perZone", "zones", "brightness", "dimOnBattery", "batteryBrightness", "speed"):
+            default = list(self.defaults[k]) if isinstance(self.defaults[k], list) else self.defaults[k]
+            cfg[k] = clean.get(k, default)
+        sa = cfg.get("sleepAnimation")
+        cfg["sleepAnimation"] = sa if isinstance(sa, bool) else None
+
+    def actions(self):
+        return {"set_sleep_animation": self.set_sleep_animation}
 
     def effective(self) -> Dict[str, Any]:
-        out = {k: self.cfg.get(k, v) for k, v in self.defaults.items()}
+        out = {k: (list(self.cfg.get(k, v)) if isinstance(v, list) else self.cfg.get(k, v)) for k, v in self.defaults.items()}
         out.update(self._override)
         return out
+
+    def effective_brightness(self, eff: Dict[str, Any], on_ac: Optional[bool] = None) -> int:
+        if not self._override and eff.get("dimOnBattery"):
+            ac = sysfs.on_ac() if on_ac is None else on_ac
+            if ac is False:
+                return int(eff.get("batteryBrightness", 20))
+        return int(eff.get("brightness", 60))
+
+    async def set_sleep_animation(self, on: bool) -> None:
+        self.check_feature()
+        path = sysfs.p(SLEEP_ANIM)
+        if not os.path.exists(path):
+            raise OSError("sleep_animation attribute not available")
+        val = bool(on)
+        await asyncio.to_thread(sysfs.write_str, path, "1" if val else "0")
+        self.update_cfg({"sleepAnimation": val})
+        logger.info("[lighting] sleep animation %s", "on" if val else "off")
+
+    def _apply_sleep_animation(self) -> None:
+        sa = self.cfg.get("sleepAnimation")
+        path = sysfs.p(SLEEP_ANIM)
+        if isinstance(sa, bool) and os.path.exists(path):
+            want = "1" if sa else "0"
+            if sysfs.read_str(path) != want:
+                sysfs.try_write(path, want, "[lighting]")
 
     def set_options(self, opts: Dict[str, Any]) -> bool:
         values = clean_values(opts)
@@ -148,12 +207,17 @@ class Lighting(Module):
                 return
             eff = self.effective()
             mode = eff["mode"]
+            ac = await asyncio.to_thread(sysfs.on_ac)
+            self._last_ac = ac
+            brightness = self.effective_brightness(eff, ac)
             await self._stop_battery()
+            await asyncio.to_thread(self._apply_sleep_animation)
             if mode == "battery":
                 self._battery_task = asyncio.get_running_loop().create_task(self._battery_loop())
                 return
+            zones = [parse_color(z, eff["color"]) for z in eff["zones"]] if eff.get("perZone") else None
             await asyncio.to_thread(self._show, mode, parse_color(eff["color"]), parse_color(eff["color2"], "#000000"),
-                                    int(eff["brightness"]), str(eff["speed"]))
+                                    brightness, str(eff["speed"]), zones)
 
     async def revert(self) -> None:
         async with self._lock:
@@ -162,11 +226,21 @@ class Lighting(Module):
 
     def details(self) -> Dict[str, Any]:
         eff = self.effective()
+        ac = sysfs.on_ac()
+        sa_path = sysfs.p(SLEEP_ANIM)
+        sa_supported = os.path.exists(sa_path)
+        sa_raw = sysfs.read_str(sa_path) if sa_supported else None
         return {**eff, "shown": self._shown, "override": bool(self._override),
+                "effectiveBrightness": self.effective_brightness(eff, ac),
+                "onAc": ac,
+                "sleepAnimationSupported": sa_supported,
+                "sleepAnimation": None if sa_raw is None else sa_raw == "1",
                 "brightnessRaw": sysfs.read_int(sysfs.p(f"{LED_DIR}/brightness")),
                 "intensity": sysfs.read_str(sysfs.p(f"{LED_DIR}/multi_intensity"))}
 
     async def start(self) -> None:
+        if not self.blocked_by():
+            await asyncio.to_thread(self._apply_sleep_animation)
         await self.reapply_if_enabled()
         if self.ctx and self.ctx.uevent:
             self.ctx.uevent.subscribe("power_supply", self._on_power)
@@ -196,6 +270,8 @@ class Lighting(Module):
     async def _after_resume(self) -> None:
         for delay in RESUME_DELAYS_S:  # the MCU comes back at an unpredictable moment
             await asyncio.sleep(delay)
+            if not self.blocked_by():
+                await asyncio.to_thread(self._apply_sleep_animation)
             if self.enabled and self.effective()["mode"] != "battery":
                 await self.reapply_if_enabled()
 
@@ -217,6 +293,32 @@ class Lighting(Module):
         sysfs.write_str(sysfs.p(f"{LED_DIR}/multi_intensity"), " ".join([str(packed)] * ZONES))
         sysfs.write_str(sysfs.p(f"{LED_DIR}/brightness"), str(round(255 * brightness / 100)))
 
+    def _write_zones(self, zones: List[Tuple[int, int, int]], brightness: int) -> None:
+        if not packed_rgb_supported():
+            path = sysfs.p(f"{LED_DIR}/multi_intensity")
+            if sysfs.read_str(path) != " ".join(["0"] * ZONES):
+                sysfs.write_str(path, " ".join(["0"] * ZONES))
+            payload = bytearray()
+            for rgb in zones[:ZONES]:
+                payload.extend(scale(rgb, brightness))
+            level = 0 if brightness <= 0 else 3
+            with ally_hid.transaction():
+                if self._shown and not self._shown.startswith(("static", "off")):
+                    ally_hid.send_raw(bytes([ally_hid.REPORT_ID, 0xB3, 0x00, EC_MODES["static"], 0, 0, 0, 0xEB, 0, 0, 0, 0, 0]))
+                    ally_hid.send_raw(bytes([ally_hid.REPORT_ID, 0xB4]))
+                    ally_hid.send_raw(bytes([ally_hid.REPORT_ID, 0xB5]))
+                ally_hid.send_raw(bytes([ally_hid.REPORT_ID, 0xBA, 0xC5, 0xC4, level]))
+                ally_hid.send_raw(bytes([ally_hid.REPORT_ID, ally_hid.XPAD_CONFIG, XPAD_RGB_SET, len(payload)]) + bytes(payload))
+            return
+        if self._shown and not self._shown.startswith(("static", "off")):
+            try:
+                self._write_ec("static", zones[0], (0, 0, 0), brightness, "medium")
+            except OSError as e:
+                logger.warning("[lighting] could not stop the MCU effect: %s", e)
+        packed = [str((r << 16) | (g << 8) | b) for r, g, b in zones[:ZONES]]
+        sysfs.write_str(sysfs.p(f"{LED_DIR}/multi_intensity"), " ".join(packed))
+        sysfs.write_str(sysfs.p(f"{LED_DIR}/brightness"), str(round(255 * brightness / 100)))
+
     def _write_ec(self, mode: str, rgb: Tuple[int, int, int], rgb2: Tuple[int, int, int], brightness: int,
                   speed: str) -> None:
         level = 0 if brightness <= 0 else min(3, 1 + brightness * 3 // 101)
@@ -227,16 +329,23 @@ class Lighting(Module):
             ally_hid.send_raw(bytes([ally_hid.REPORT_ID, 0xB4]))
             ally_hid.send_raw(bytes([ally_hid.REPORT_ID, 0xB5]))
 
-    def _show(self, mode: str, rgb: Tuple[int, int, int], rgb2: Tuple[int, int, int], brightness: int, speed: str) -> None:
+    def _show(self, mode: str, rgb: Tuple[int, int, int], rgb2: Tuple[int, int, int], brightness: int, speed: str,
+              zones: Optional[List[Tuple[int, int, int]]] = None) -> None:
         # A cancelled caller leaves its thread running: the lock keeps two sequences from interleaving.
         with self._hw_lock:
             if mode == "off" or brightness <= 0:
                 self._write_static((0, 0, 0), 0)
+                shown = f"off #000000 {brightness}%"
+            elif mode == "static" and zones and len(zones) == ZONES:
+                self._write_zones(zones, brightness)
+                zstr = "/".join(f"#{r:02x}{g:02x}{b:02x}" for r, g, b in zones)
+                shown = f"static zones {zstr} {brightness}%"
             elif mode == "static":
                 self._write_static(rgb, brightness)
+                shown = f"static #{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x} {brightness}%"
             else:
                 self._write_ec(mode, rgb, rgb2, brightness, speed)
-            shown = f"{mode} #{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x} {brightness}%"
+                shown = f"{mode} #{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x} {brightness}%"
             if shown != self._shown:
                 logger.info("[lighting] %s", shown)
             self._shown = shown
@@ -252,13 +361,14 @@ class Lighting(Module):
         while True:
             cap, charging = self._battery_state()
             rgb, mode = battery_color(cap, charging)
-            key = (rgb, mode)
+            eff = self.effective()
+            brightness = self.effective_brightness(eff)
+            key = (rgb, mode, brightness)
             if self.blocked_by():
                 return
             if key != last:
-                eff = self.effective()
                 try:
-                    await asyncio.to_thread(self._show, mode, rgb, (0, 0, 0), int(eff["brightness"]), "low")
+                    await asyncio.to_thread(self._show, mode, rgb, (0, 0, 0), brightness, "low")
                     last = key
                 except OSError as e:
                     logger.warning("[lighting] battery display failed: %s", e)
@@ -269,9 +379,18 @@ class Lighting(Module):
         self._battery_task = None
 
     async def _on_power(self, event: Dict[str, str]) -> None:
-        if self.enabled and self.effective()["mode"] == "battery" and not self.blocked_by():
+        if not self.enabled or self.blocked_by():
+            return
+        eff = self.effective()
+        if eff["mode"] == "battery":
             async with self._lock:
                 if not self.enabled or self.effective()["mode"] != "battery" or self.blocked_by():
                     return
                 await self._stop_battery()
                 self._battery_task = asyncio.get_running_loop().create_task(self._battery_loop())
+            return
+        if eff.get("dimOnBattery") and not self._override:
+            ac = await asyncio.to_thread(sysfs.on_ac)
+            if ac != self._last_ac:
+                await self.reapply_if_enabled()
+                await self.notify()

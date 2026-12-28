@@ -6,6 +6,7 @@ import { installUpdate } from "../backend";
 import { useDebounced } from "../hooks/useDebounced";
 import { openPage } from "../navigation";
 import { EMULATION_MODES, emulationLabel } from "../emulationModes";
+import { OPERATING_MODE_OPTIONS } from "../pages/Power";
 import { warnings } from "../status";
 import { restartSteam } from "../steamRestart";
 import { mod, usePluginState } from "../store";
@@ -41,6 +42,20 @@ export function selectCurrentPanel(): void {
   } catch {
     /* the old panel stays until it is reopened */
   }
+}
+
+/** Armoury Crate-style quick operating mode switch (Silent / Balanced / Performance / Turbo / Custom). */
+function OperatingMode() {
+  const m = usePluginState().state?.modules.power;
+  if (!m || !isActive(m) || !(m.details.availableProfiles?.length)) return null;
+  const options = m.details.pptSupported ? OPERATING_MODE_OPTIONS : OPERATING_MODE_OPTIONS.slice(0, 3);
+  const active = m.details.activeMode ?? "balanced";
+  return (
+    <PanelSectionRow>
+      <DropdownItem layout="below" label="Operating mode" rgOptions={options} selectedOption={active}
+        onChange={(o) => void mod.action("power", "set_mode", { mode: o.data })} />
+    </PanelSectionRow>
+  );
 }
 
 /** Speaker preset for what is running now: off, the default, or a profile (per game while one runs). */
@@ -110,15 +125,19 @@ function LightBrightness() {
   const appId = s?.modules.profiles?.details.runningApp ?? null;
   // a running game with its own lighting: its profile wins, so the slider changes that profile
   const own = appId && m?.details.override ? s?.modules.profiles?.details.apps?.[appId]?.lighting : undefined;
-  const [value, setValue] = useState<number>(m?.details.brightness ?? 60);
-  useEffect(() => setValue(m?.details.brightness ?? 60), [m?.details.brightness]);
+  const onBatteryDim = !own && !!m?.details.dimOnBattery && m?.details.onAc === false;
+  const current = onBatteryDim ? (m?.details.batteryBrightness ?? 20) : (m?.details.brightness ?? 60);
+  const [value, setValue] = useState<number>(current);
+  useEffect(() => setValue(current), [current]);
   const send = useDebounced((v: number) => void (own && appId
     ? mod.action("profiles", "set_app", { appId, part: "lighting", values: { ...own, brightness: v }, name: appName(appId) })
-    : mod.options("lighting", { brightness: v })));
+    : onBatteryDim
+      ? mod.options("lighting", { batteryBrightness: v })
+      : mod.options("lighting", { brightness: v })));
   if (!m || !m.enabled || !isActive(m) || m.details.mode === "off") return null;
   return (
     <PanelSectionRow>
-      <SliderField label={t.lighting} value={value} min={0} max={100} step={5} showValue valueSuffix=" %"
+      <SliderField label={onBatteryDim ? `${t.lighting} (battery)` : t.lighting} value={value} min={0} max={100} step={5} showValue valueSuffix=" %"
         onChange={(v) => { setValue(v); send(v); }} />
     </PanelSectionRow>
   );
@@ -183,6 +202,7 @@ export function QuickAccess() {
           <ButtonItem layout="below" onClick={() => void restartSteam()}>Restart Steam to apply</ButtonItem>
         </PanelSectionRow>
       )}
+      <OperatingMode />
       <Sound />
       <Controller />
       <LightBrightness />
