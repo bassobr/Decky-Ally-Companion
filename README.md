@@ -37,8 +37,8 @@ and the page names it. They come back once that plugin is uninstalled; disabling
 
 | Device | Board | APU | Tested with |
 |---|---|---|---|
-| ROG Xbox Ally X | RC73XA | Ryzen AI Z2 Extreme | BIOS 317, SteamOS 3.8.28 and 3.9.2 beta, Decky Loader 3.2.10-pre1 |
-| ROG Ally X | RC72LA | Ryzen Z1 Extreme | BIOS 312, SteamOS 3.8.28, Decky Loader 3.2.9 |
+| ROG Xbox Ally X | RC73XA | Ryzen AI Z2 Extreme | BIOS 317, SteamOS 3.8.28 / 3.9.10, Decky Loader 4.0.0 |
+| ROG Ally X | RC72LA | Ryzen Z1 Extreme | BIOS 312, SteamOS 3.8.28, Decky Loader 3.2.9 (4.0+ required since 0.6.0) |
 
 All pages work on both. Differences:
 

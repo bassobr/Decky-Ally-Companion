@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import glob
+import math
 import os
 import struct
 import time
@@ -49,10 +50,15 @@ ASUS_VENDOR = ":0B05:"
 
 
 def clamp(v: Any, lo: int = 0, hi: int = MAX_INTENSITY) -> int:
+    if isinstance(v, bool):
+        return lo
     try:
-        return max(lo, min(hi, int(v)))
+        x = float(v)
     except (TypeError, ValueError):
         return lo
+    if not math.isfinite(x):
+        return lo
+    return max(lo, min(hi, int(x)))
 
 
 def find_ff_device() -> Optional[str]:
@@ -173,13 +179,13 @@ class Vibration(Module):
     async def apply(self) -> None:
         if self.blocked_by(STRENGTH):
             return
-        self._write_hw(*self.intensity)
+        await asyncio.to_thread(self._write_hw, *self.intensity)
         logger.info("[vibration] intensity %d/%d", *self.intensity)
 
     async def revert(self) -> None:
         if self.blocked_by(STRENGTH):
             return
-        self._write_hw(*FACTORY)
+        await asyncio.to_thread(self._write_hw, *FACTORY)
         logger.info("[vibration] intensity back to factory %d/%d", *FACTORY)
 
     def details(self) -> Dict[str, Any]:
@@ -221,17 +227,21 @@ class Vibration(Module):
             self._schedule_rebind("resume")
 
     async def uninstall(self) -> None:
-        await super().uninstall()
-        # The flag lives in the controller; without the plugin nothing could turn it off.
-        if self.cfg.get("enhanced") and device.has_enhanced_vibration():
-            ally_hid.send_xpad(CMD_SET_ENHANCED, b"\x00")
-        self._close_ff()
+        try:
+            await super().uninstall()
+            # The flag lives in the controller; without the plugin nothing could turn it off.
+            if self.cfg.get("enhanced") and device.has_enhanced_vibration():
+                await asyncio.to_thread(ally_hid.send_xpad, CMD_SET_ENHANCED, b"\x00")
+        except OSError as e:
+            logger.warning("[vibration] uninstall cleanup skipped (controller unavailable): %s", e)
+        finally:
+            self._close_ff()
 
     # ------------------------------------------------------------- actions
     async def set_enhanced(self, on: bool) -> None:
         if not device.has_enhanced_vibration():
             raise RuntimeError("Enhanced Vibration is not available on this device")
-        confirmed = ally_hid.send_xpad(CMD_SET_ENHANCED, bytes([1 if on else 0]))
+        confirmed = await asyncio.to_thread(ally_hid.send_xpad, CMD_SET_ENHANCED, bytes([1 if on else 0]))
         self.update_cfg({"enhanced": bool(on)})
         logger.info("[vibration] enhanced %s%s", "on" if on else "off", "" if confirmed else " (echo unconfirmed)")
         self._sync_ff_filter()
@@ -251,27 +261,43 @@ class Vibration(Module):
     async def test(self, duration_ms: int = 500) -> None:
         """A short FF_RUMBLE so the current intensity can be felt. 0xC800 goes out as magnitude
         100, the MCU's full scale; 0xFFFF would be sent as 127 and buzz with Enhanced Vibration."""
-        duration = max(100, min(2000, int(duration_ms)))
+        duration = clamp(duration_ms, 100, 2000)
         strong = weak = 100 * 512
-        ff_path = find_ff_device()
-        if ff_path is None:
-            raise OSError("no rumble-capable input device found")
-        fd = os.open(ff_path, os.O_RDWR)
+
+        def _ev(effect_id: int, value: int) -> bytes:
+            t = time.time()
+            return struct.pack("<qqHHi", int(t), int((t % 1) * 1e6), EV_FF, effect_id, value)
+
+        def _start() -> Tuple[int, int]:
+            ff_path = find_ff_device()
+            if ff_path is None:
+                raise OSError("no rumble-capable input device found")
+            fd = os.open(ff_path, os.O_RDWR | getattr(os, "O_CLOEXEC", 0))
+            try:
+                effect = bytearray(struct.pack("<HhHHHHHxxHH28x", FF_RUMBLE, -1, 0, 0, 0, duration, 0, strong, weak))
+                fcntl.ioctl(fd, EVIOCSFF, effect)
+                effect_id = struct.unpack_from("<h", effect, 2)[0]
+                os.write(fd, _ev(effect_id, 1))
+                return fd, effect_id
+            except BaseException:
+                os.close(fd)
+                raise
+
+        def _finish(fd: int, effect_id: int) -> None:
+            try:
+                try:
+                    os.write(fd, _ev(effect_id, 0))
+                    fcntl.ioctl(fd, EVIOCRMFF, effect_id)  # takes the id by value
+                except OSError:
+                    pass
+            finally:
+                os.close(fd)
+
+        fd, effect_id = await asyncio.to_thread(_start)
         try:
-            effect = bytearray(struct.pack("<HhHHHHHxxHH28x", FF_RUMBLE, -1, 0, 0, 0, duration, 0, strong, weak))
-            fcntl.ioctl(fd, EVIOCSFF, effect)
-            effect_id = struct.unpack_from("<h", effect, 2)[0]
-
-            def ev(value: int) -> bytes:
-                t = time.time()
-                return struct.pack("<qqHHi", int(t), int((t % 1) * 1e6), EV_FF, effect_id, value)
-
-            os.write(fd, ev(1))
             await asyncio.sleep(duration / 1000.0)
-            os.write(fd, ev(0))
-            fcntl.ioctl(fd, EVIOCRMFF, effect_id)  # takes the id by value
         finally:
-            os.close(fd)
+            await asyncio.to_thread(_finish, fd, effect_id)
 
     # ------------------------------------------------------------- hardware
     def _read_hw(self) -> Optional[Tuple[int, int]]:
@@ -374,9 +400,9 @@ class Vibration(Module):
                 continue
             try:
                 if strength:
-                    self._write_hw(*self.intensity)
+                    await asyncio.to_thread(self._write_hw, *self.intensity)
                 if self.enhanced:
-                    ally_hid.send_xpad(CMD_SET_ENHANCED, b"\x01")
+                    await asyncio.to_thread(ally_hid.send_xpad, CMD_SET_ENHANCED, b"\x01")
                 sent += 1
             except OSError as e:  # the first tries often come while the driver is still probing
                 failed += 1
@@ -384,7 +410,7 @@ class Vibration(Module):
         if sent:
             self.last_error = ""
             logger.info("[vibration] re-applied after %s (%d/%d sends ok)", reason, sent, sent + failed)
-        elif self.enabled or self.enhanced:
+        elif failed:
             self.last_error = f"could not re-apply vibration settings after {reason}: {error}"
             logger.warning("[vibration] %s", self.last_error)
         await self.notify()

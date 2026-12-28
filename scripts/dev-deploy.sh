@@ -10,10 +10,12 @@ export PATH="/opt/homebrew/bin:$PATH"
 pnpm build >/dev/null
 [ -d bin/lv2/lsp-plugins.lv2 ] || scripts/fetch-lsp.sh
 [ -f defaults/converter/dolby_to_pipewire.py ] || scripts/assemble-converter.sh >/dev/null
-rm -rf out/deploy; mkdir -p "out/deploy/$NAME/dist"
+rm -rf out/deploy; mkdir -p "out/deploy/$NAME/dist" "out/deploy/$NAME/bin"
 cp plugin.json package.json main.py decky.pyi LICENSE THIRD_PARTY_LICENSES.md README.md minisign.pub "out/deploy/$NAME/"
 cp dist/index.js "out/deploy/$NAME/dist/"
-cp -R py_modules bin defaults "out/deploy/$NAME/"
+cp -R py_modules defaults "out/deploy/$NAME/"
+cp bin/ally_ff.bpf.o "out/deploy/$NAME/bin/"
+cp -R bin/lv2 "out/deploy/$NAME/bin/"
 find "out/deploy/$NAME" -name "__pycache__" -type d -prune -exec rm -rf {} +
 # tar keeps the checkout's modes; with a umask of 077 the user could not read the plugin after the
 # chown to root (the DSP worker runs as the user from py_modules/).

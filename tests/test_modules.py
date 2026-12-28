@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 
 import pytest
 
@@ -672,6 +673,27 @@ def test_unknown_mapping_hides_no_rear_button(tmp_path, monkeypatch):
 # ------------------------------------------------------------------ controller emulation
 
 TGT = "/org/shadowblip/InputPlumber/devices/target"
+DEFAULT_PROFILE_YAML = """version: 1
+kind: DeviceProfile
+name: Default
+mapping:
+- name: Keyboard
+  source_event:
+    gamepad:
+      button: Keyboard
+  target_events:
+  - gamepad:
+      button: Guide
+  - gamepad:
+      button: North
+- name: QuickAccess2
+  source_event:
+    gamepad:
+      button: QuickAccess2
+  target_events:
+  - gamepad:
+      button: Screenshot
+"""
 
 
 class _InputPlumber:
@@ -685,6 +707,10 @@ class _InputPlumber:
         self.listed = []  # the device's TargetDevices
         self.calls = []  # SetTargetDevices arguments
         self.manager_calls = []
+        self.version = "0.78.0"
+        self.profile_name = "Default"
+        self.profile_yaml = DEFAULT_PROFILE_YAML
+        self.profile_loads = []  # LoadProfileFromYaml / LoadProfilePath arguments
         self.targets = targets
 
     @property
@@ -735,11 +761,15 @@ class _InputPlumber:
                 return self.name
             if path == dev and name == "TargetDevices":
                 return list(self.listed)
+            if path == dev and name == "ProfileName":
+                return self.profile_name
+            if path == emulation.INPUTPLUMBER_MANAGER and name == "Version":
+                return self.version
             if name == "DeviceType":
                 return self.objects.get(path)
             return None
 
-        def call(svc, path, iface, method, sig, *args, **kw):
+        def call(svc, path, iface, method, sig="", *args, **kw):
             if path == emulation.INPUTPLUMBER_MANAGER:
                 self.manager_calls.append((method, *args))
                 if method == "CreateTargetDevice":
@@ -752,6 +782,17 @@ class _InputPlumber:
                 if method == "StopTargetDevice":
                     self.objects.pop(args[0], None)
                     return None
+            if path == dev and method == "GetProfileYaml":
+                return self.profile_yaml
+            if path == dev and method == "LoadProfileFromYaml":
+                self.profile_loads.append(("yaml", args[0]))
+                self.profile_yaml = args[0]
+                self.profile_name = re.search(r"^name: (.*)$", args[0], re.M).group(1)
+                return None
+            if path == dev and method == "LoadProfilePath":
+                self.profile_loads.append(("path", args[0]))
+                self.profile_yaml, self.profile_name = DEFAULT_PROFILE_YAML, "Default"
+                return None
             assert path == dev and method == "SetTargetDevices" and sig == "as" and args[0] == len(args) - 1
             self.calls.append(list(args[1:]))
             self.set_targets(list(args[1:]))
@@ -974,3 +1015,67 @@ def test_a_removed_virtual_input_device_starts_a_quick_check(monkeypatch):
     asyncio.run(m.change_options({"mode": "deck"}))
     asyncio.run(m._on_input(gone))
     assert quick == [1]  # the Steam Deck target is steamos-manager's
+
+
+def test_the_quick_access_chord_profile_follows_the_xbox_modes(monkeypatch):
+    m, ip = _emulation(monkeypatch, {"mode": "xbox-elite"})
+    asyncio.run(m.apply())
+    assert ip.profile_name == emulation.PROFILE_NAME and len(ip.profile_loads) == 1
+    loaded = ip.profile_loads[0][1]
+    assert "button: QuickAccess2" in loaded and loaded.rstrip().endswith("button: South")
+    asyncio.run(m.apply())
+    assert len(ip.profile_loads) == 1  # in place: not loaded again
+    asyncio.run(m.change_options({"mode": "dualsense-edge"}))  # its own Quick Access works
+    assert ip.profile_loads[-1] == ("path", emulation.DEFAULT_PROFILE) and ip.profile_name == "Default"
+    asyncio.run(m.change_options({"mode": "xbox"}))
+    assert ip.profile_name == emulation.PROFILE_NAME
+    ip.targets = ["deck-uhid"]  # InputPlumber restarted: Default profile, Deck target again
+    ip.profile_name, ip.profile_yaml = "Default", DEFAULT_PROFILE_YAML
+    asyncio.run(m.apply())
+    assert ip.profile_name == emulation.PROFILE_NAME and "xbox-series" in ip.targets
+    asyncio.run(m.uninstall())
+    assert ip.profile_name == "Default" and ip.targets == ["deck-uhid"]
+
+
+def test_the_quick_access_chord_profile_stays_out_where_not_needed(monkeypatch):
+    m, ip = _emulation(monkeypatch, {"mode": "xbox-elite"})
+    ip.version = "0.79.1"  # fixed in InputPlumber itself
+    asyncio.run(m.apply())
+    assert ip.profile_loads == [] and ip.profile_name == "Default"
+    ip.version, ip.profile_name = "0.78.0", "Racing wheel"  # a profile someone else loaded
+    asyncio.run(m.apply())
+    assert ip.profile_loads == [] and ip.profile_name == "Racing wheel"
+    ip.version, ip.profile_name = None, "Default"  # unknown version
+    asyncio.run(m.apply())
+    assert ip.profile_loads == []
+    m2, ip2 = _emulation(monkeypatch, {"mode": "steam-controller"})
+    asyncio.run(m2.apply())
+    assert ip2.profile_loads == []  # the Steam Controller target has the button itself
+
+
+def test_the_quick_access_mapping_is_added_to_the_default_profile_only():
+    out = emulation.with_qam_mapping(DEFAULT_PROFILE_YAML)
+    assert out.count("name: Ally Companion") == 1 and "name: Default" not in out
+    assert out.endswith(emulation.QAM_MAPPING) and "button: North" in out
+    # preserves indentation and stays inside mapping: even if another top-level key follows
+    with_trailing = DEFAULT_PROFILE_YAML + "target_devices:\n- xbox-elite\n"
+    out_trailing = emulation.with_qam_mapping(with_trailing)
+    assert out_trailing is not None and out_trailing.index("button: QuickAccess") < out_trailing.index("target_devices:")
+    indented = "version: 1\nname: Default\nmapping:\n  - name: A\n    source_event:\n      gamepad:\n        button: East\n"
+    out_indented = emulation.with_qam_mapping(indented)
+    assert out_indented is not None and "\n  - name: QuickAccess\n" in out_indented
+    assert emulation.with_qam_mapping("version: 1\nname: Default\n") is None  # no mapping block
+    assert emulation.with_qam_mapping(DEFAULT_PROFILE_YAML.replace("name: Default", "name: Mine")) is None
+    assert emulation.with_qam_mapping(out.replace("name: Ally Companion", "name: Default")) is None
+    assert emulation.version_tuple("0.78.0") == (0, 78, 0) and emulation.version_tuple("v0.79") == (0, 79, 0)
+    assert emulation.version_tuple("") is None
+
+
+def test_emulation_release_removes_only_its_profile(monkeypatch):
+    m, ip = _emulation(monkeypatch, {"mode": "xbox-elite"})
+    asyncio.run(m.apply())
+    assert ip.profile_name == emulation.PROFILE_NAME
+    calls_before = len(ip.calls)
+    asyncio.run(m.release("Handheld Daemon"))
+    assert ip.profile_name == "Default" and len(ip.calls) == calls_before  # targets untouched
+

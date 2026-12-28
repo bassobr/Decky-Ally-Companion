@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.7.3 (2026-12-28)
+
+- Controller emulation: in the Xbox Elite and Xbox modes the Quick Access button (Library) opened
+  Steam's main menu about every second press, and Quick Access only on the next one. The Ally sends a
+  short press of that button as press and release at once, and InputPlumber 0.78 then holds the A of
+  Steam's Xbox + A chord for 0 to 8 ms, too short for Steam (fixed in InputPlumber 0.79.1, which
+  SteamOS 3.9.10 does not have yet). While InputPlumber is older than that, the plugin adds one mapping
+  to InputPlumber's profile in these modes: Quick Access -> Xbox + A, which InputPlumber sends as a
+  timed chord. Quick Access opened 10 of 10 times, also in a game. The other modes and a profile you
+  loaded yourself stay as they are; switching away, another controller plugin taking over or
+  uninstalling puts the default profile back.
+- Hardening and reliability:
+  - Shared MCU HID lock (`ally_hid.transaction`) so vibration and lighting packets cannot interleave
+    after resume; InputPlumber restarts from the gyro fix now re-send vibration and lighting too.
+  - D-Bus tree inspection keeps partial paths when a transient InputPlumber source device disappears
+    mid-introspection (seen after resume on SteamOS 3.9.10).
+  - Race and bounds fixes across modules: fan watchdog and lighting power-event re-checks under lock,
+    exact factory curve breakpoints in the 85 °C fan floor, finite-number checks in fan/vibration,
+    locked and fault-tolerant battery full-charge monitor, vibration rebind/uninstall cleanup,
+    validated `xml_name` and partial-download recovery in the speaker DSP, `restart_pending` for
+    `steam_dev.cfg` changes, backup `TRANSIENT` cleanup and `SUDO_USER` handling for the CLI.
+  - Frontend: single live poller on Power, blocked-module guard on Headphones, debounce cancellation on
+    Game profiles, stale-bundle guard in Fullscreen, accurate CPU boost override status, popup-hook
+    and timer cleanup on unload, and an initial frontend unit test suite run in CI.
+  - Updater and packaging: prerelease version ordering, staging cleanup on failed downloads, pinned
+    verifier tag and exact checksum matching in `install.sh`, and an explicit `bin/` allowlist in
+    `scripts/package.sh`.
+
 ## 0.7.2 (2026-12-24)
 
 - Controller emulation: when InputPlumber's Xbox or Xbox Elite controller dies after a game, the

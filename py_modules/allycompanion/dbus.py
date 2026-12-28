@@ -54,12 +54,14 @@ def try_get_property(*args: Any, **kwargs: Any) -> Optional[Any]:
 
 
 def tree(service: str, user_bus: bool = False, timeout: float = 5) -> List[str]:
-    """Object paths a service exports."""
+    """Object paths a service exports. Partial output is kept when a transient child object
+    disappears mid-introspection (e.g. an InputPlumber source device on resume)."""
     r = run(["busctl", "--user" if user_bus else "--system", "--list", "tree", service], timeout=timeout,
             as_user=user_bus)
-    if not r.ok:
+    paths = [line.strip() for line in r.out.splitlines() if line.strip().startswith("/")]
+    if not r.ok and not paths:
         raise DBusError((r.err or r.out).strip()[:300] or f"busctl rc={r.rc}")
-    return [line.strip() for line in r.out.splitlines() if line.strip().startswith("/")]
+    return paths
 
 
 def unwrap(reply: Any) -> Any:

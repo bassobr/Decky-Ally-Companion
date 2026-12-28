@@ -5,7 +5,7 @@ import { FocusStop } from "../components/FocusStop";
 import { InfoField, isActive, ModuleToggle, partBlockedBy, TakenField } from "../components/ModuleRow";
 import { batteryPower, useLive } from "../hooks/useLive";
 import { mod, useModule } from "../store";
-import type { BatteryDetails, CpuBoostDetails, FanDetails, HealthSample, ModuleStatus } from "../types";
+import type { BatteryDetails, CpuBoostDetails, FanDetails, HealthSample, LiveValues, ModuleStatus } from "../types";
 
 
 function CpuBoost({ m }: { m: ModuleStatus<CpuBoostDetails> }) {
@@ -46,9 +46,8 @@ function FanCurve({ m }: { m: ModuleStatus<FanDetails> }) {
   );
 }
 
-function Fan({ m }: { m: ModuleStatus<FanDetails> }) {
+function Fan({ m, live }: { m: ModuleStatus<FanDetails>; live: LiveValues | null }) {
   const d = m.details;
-  const live = useLive();
   const [edit, setEdit] = useState(false);
   return (
     <DialogControlsSection>
@@ -100,9 +99,9 @@ function HealthHistory({ history }: { history: HealthSample[] }) {
   );
 }
 
-function Battery({ m }: { m: ModuleStatus<BatteryDetails> }) {
+function Battery({ m, live }: { m: ModuleStatus<BatteryDetails>; live: LiveValues | null }) {
   const d = m.details;
-  const b = useLive()?.battery;
+  const b = live?.battery;
   const power = batteryPower(b);
   const limitBy = partBlockedBy(m, "charge_limit");
   const mcuBy = partBlockedBy(m, "mcu_powersave");
@@ -145,11 +144,12 @@ export function Power() {
   const cpu = useModule("cpu_boost");
   const fan = useModule("fan");
   const bat = useModule("battery");
+  const live = useLive();
   return (
     <DialogBody>
       {cpu && <CpuBoost m={cpu} />}
-      {fan && <Fan m={fan} />}
-      {bat && <Battery m={bat} />}
+      {fan && <Fan m={fan} live={live} />}
+      {bat && <Battery m={bat} live={live} />}
     </DialogBody>
   );
 }

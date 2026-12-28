@@ -118,9 +118,19 @@ def read_bytes(path: str, limit: int = MAX_READ, tail: bool = False) -> Optional
     if parts is None:
         try:
             with open(path, "rb") as f:
-                return f.read()
+                size = os.fstat(f.fileno()).st_size
+                if size > limit:
+                    if not tail:
+                        raise Refused(errno.EFBIG, f"{path}: larger than {limit} bytes")
+                    f.seek(size - limit)
+                data = f.read(limit + 1)
         except FileNotFoundError:
             return None
+        if len(data) > limit:
+            if not tail:
+                raise Refused(errno.EFBIG, f"{path}: larger than {limit} bytes")
+            data = data[-limit:]
+        return data
     try:
         fd = _open(path, parts)
     except Refused as e:

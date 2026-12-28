@@ -174,24 +174,28 @@ class Battery(Module):
         return v if isinstance(v, int) else None
 
     async def charge_full_once(self) -> None:
-        self.check_feature(CHARGE_LIMIT)
-        if self.cfg.get("fullOnce") is not None:
-            return
-        limit = await asyncio.to_thread(self._read_limit)
-        if not isinstance(limit, int) or limit <= 0:
-            raise RuntimeError("no charge limit is set")
-        await self._write_limit(None)
-        self.update_cfg({"fullOnce": limit})  # only once the limit is really lifted
-        logger.info("[battery] charging to 100 %% once, then back to %d %%", limit)
-        self._watch_full()
+        async with self._lock:
+            self.check_feature(CHARGE_LIMIT)
+            if self.cfg.get("fullOnce") is not None:
+                return
+            limit = await asyncio.to_thread(self._read_limit)
+            if not isinstance(limit, int) or limit <= 0:
+                raise RuntimeError("no charge limit is set")
+            await self._write_limit(None)
+            self.update_cfg({"fullOnce": limit})  # only once the limit is really lifted
+            logger.info("[battery] charging to 100 %% once, then back to %d %%", limit)
+            self._watch_full()
 
     async def cancel_full_once(self) -> None:
         self.check_feature(CHARGE_LIMIT)
-        prev = self.cfg.get("fullOnce")
         await cancel_task(self._full_task)
-        if prev is not None:
-            await self._write_limit(int(prev))
-            self.update_cfg({"fullOnce": None})
+        self._full_task = None
+        async with self._lock:
+            self.check_feature(CHARGE_LIMIT)
+            prev = self.cfg.get("fullOnce")
+            if prev is not None:
+                await self._write_limit(int(prev))
+                self.update_cfg({"fullOnce": None})
 
     def _watch_full(self) -> None:
         if self._full_task is None or self._full_task.done():
@@ -199,23 +203,33 @@ class Battery(Module):
 
     async def _full_loop(self) -> None:
         while self.cfg.get("fullOnce") is not None:
-            if self.blocked_by(CHARGE_LIMIT):
-                self._drop_full_once()
-                await self.notify()
-                return
-            if (await asyncio.to_thread(self._read_limit) or -1) > 0:
-                # someone set a limit meanwhile (Steam's own setting): theirs stays
-                self.update_cfg({"fullOnce": None})
-                await self.notify()
-                return
-            info = await asyncio.to_thread(battery_info)
-            if (info.get("status") == "Full" or (info.get("capacity") or 0) >= 100) and not self.blocked_by(CHARGE_LIMIT):
-                prev = int(self.cfg["fullOnce"])
-                await self._write_limit(prev)
-                self.update_cfg({"fullOnce": None})
-                logger.info("[battery] full; charge limit back to %d %%", prev)
-                await self.notify()
-                return
+            try:
+                async with self._lock:
+                    if self.cfg.get("fullOnce") is None:
+                        return
+                    if self.blocked_by(CHARGE_LIMIT):
+                        self._drop_full_once()
+                        await self.notify()
+                        return
+                    if (await asyncio.to_thread(self._read_limit) or -1) > 0:
+                        # someone set a limit meanwhile (Steam's own setting): theirs stays
+                        self.update_cfg({"fullOnce": None})
+                        await self.notify()
+                        return
+                    info = await asyncio.to_thread(battery_info)
+                    prev = self.cfg.get("fullOnce")
+                    if prev is None:
+                        return
+                    if (info.get("status") == "Full" or (info.get("capacity") or 0) >= 100) and not self.blocked_by(CHARGE_LIMIT):
+                        await self._write_limit(int(prev))
+                        self.update_cfg({"fullOnce": None})
+                        logger.info("[battery] full; charge limit back to %d %%", int(prev))
+                        await self.notify()
+                        return
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                logger.warning("[battery] full-charge monitor failed: %s", e)
             await asyncio.sleep(FULL_ONCE_POLL_S)
 
     @staticmethod
@@ -236,8 +250,8 @@ class Battery(Module):
 
     async def set_mcu_powersave(self, on: bool) -> None:
         self.check_feature(MCU_POWERSAVE)
-        set_armoury("mcu_powersave", "1" if on else "0")
+        await asyncio.to_thread(set_armoury, "mcu_powersave", "1" if on else "0")
         logger.info("[battery] MCU power saving %s", "on" if on else "off")
 
     async def set_boot_sound(self, on: bool) -> None:
-        set_armoury("boot_sound", "1" if on else "0")
+        await asyncio.to_thread(set_armoury, "boot_sound", "1" if on else "0")

@@ -11,7 +11,19 @@ def _plugin_dir_default() -> str:
     return os.path.abspath(os.path.join(here, os.pardir, os.pardir))
 
 
-HOME = os.environ.get("DECKY_USER_HOME") or os.path.expanduser("~")
+def _home_default() -> str:
+    env = os.environ.get("DECKY_USER_HOME")
+    if env:
+        return env
+    sudo_user = os.environ.get("SUDO_USER")
+    if sudo_user and sudo_user != "root":
+        expanded = os.path.expanduser(f"~{sudo_user}")
+        if expanded.startswith("/"):
+            return expanded
+    return os.path.expanduser("~")
+
+
+HOME = _home_default()
 USER = os.environ.get("DECKY_USER") or os.environ.get("SUDO_USER") or os.environ.get("USER") or "deck"
 PLUGIN_DIR = os.environ.get("ALLYCOMPANION_PLUGIN_DIR") or os.environ.get("DECKY_PLUGIN_DIR") or _plugin_dir_default()
 SETTINGS_DIR = os.environ.get("DECKY_PLUGIN_SETTINGS_DIR") or os.path.join(HOME, "homebrew", "settings", PLUGIN_NAME)

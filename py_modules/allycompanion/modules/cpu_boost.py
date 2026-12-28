@@ -133,7 +133,7 @@ class CpuBoost(Module):
     async def apply(self) -> None:
         if self.blocked_by():
             return
-        sysfs.write_str(sysfs.p(BOOST), "0")
+        await asyncio.to_thread(sysfs.write_str, sysfs.p(BOOST), "0")
         logger.info("[cpu_boost] boost disabled")
         if self.cap_slips():
             await self.kick_cap("apply")
@@ -145,14 +145,17 @@ class CpuBoost(Module):
         if self.blocked_by():
             return
         async with self._lock:
-            sysfs.write_str(sysfs.p(BOOST), "1")
-            # The re-sent cap is a frequency-QoS request that survives boost=1; lift it explicitly.
-            lifted = 0
-            for pol in policies():
-                hw_max = sysfs.read_int(os.path.join(pol, "cpuinfo_max_freq"))
-                if hw_max is not None and sysfs.try_write(os.path.join(pol, "scaling_max_freq"), str(hw_max), "[cpu_boost]"):
-                    lifted += 1
-            cooling = refresh_processor_cooling()
+            def _lift() -> Tuple[int, int]:
+                sysfs.write_str(sysfs.p(BOOST), "1")
+                # The re-sent cap is a frequency-QoS request that survives boost=1; lift it explicitly.
+                lifted = 0
+                for pol in policies():
+                    hw_max = sysfs.read_int(os.path.join(pol, "cpuinfo_max_freq"))
+                    if hw_max is not None and sysfs.try_write(os.path.join(pol, "scaling_max_freq"), str(hw_max), "[cpu_boost]"):
+                        lifted += 1
+                return lifted, refresh_processor_cooling()
+
+            lifted, cooling = await asyncio.to_thread(_lift)
         logger.info("[cpu_boost] boost enabled, cap lifted on %d policies, %d processor cooling limits refreshed",
                     lifted, cooling)
 
@@ -202,19 +205,29 @@ class CpuBoost(Module):
         async with self._lock:
             if self.blocked_by():
                 return
-            if sysfs.read_str(sysfs.p(BOOST)) != "0":
-                sysfs.write_str(sysfs.p(BOOST), "0")
-            saved = []
-            try:
+
+            def _drop() -> List[Tuple[str, int]]:
+                if sysfs.read_str(sysfs.p(BOOST)) != "0":
+                    sysfs.write_str(sysfs.p(BOOST), "0")
+                out = []
                 for pol in policies():
                     path = os.path.join(pol, "scaling_max_freq")
                     mx = sysfs.read_int(path)
                     if mx is not None and sysfs.try_write(path, str(mx - KICK_STEP_KHZ), "[cpu_boost]"):
-                        saved.append((path, mx))
+                        out.append((path, mx))
+                return out
+
+            def _restore(items: List[Tuple[str, int]]) -> None:
+                for path, mx in items:
+                    sysfs.try_write(path, str(mx), "[cpu_boost]")
+
+            saved: List[Tuple[str, int]] = []
+            try:
+                saved = await asyncio.to_thread(_drop)
                 await asyncio.sleep(0.2)
             finally:
-                for path, mx in saved:  # restore even when cancelled mid-kick
-                    sysfs.try_write(path, str(mx), "[cpu_boost]")
+                if saved:  # restore even when cancelled mid-kick
+                    await asyncio.to_thread(_restore, saved)
             self._kicks += 1
             self._last_kick = reason
             logger.info("[cpu_boost] cap kicked on %d policies (%s)", len(saved), reason)

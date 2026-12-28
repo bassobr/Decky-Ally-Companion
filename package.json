@@ -1,6 +1,6 @@
 {
   "name": "ally-companion",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "Decky plugin: speaker DSP, hardware fixes, lighting and update news for the ROG Xbox Ally X and ROG Ally X on SteamOS",
   "type": "module",
   "packageManager": "pnpm@11.20.0",
@@ -8,7 +8,8 @@
     "prebuild": "node scripts/gen-version.mjs",
     "build": "rollup -c",
     "watch": "rollup -c -w",
-    "typecheck": "node scripts/gen-version.mjs && tsc --noEmit"
+    "typecheck": "node scripts/gen-version.mjs && tsc --noEmit",
+    "test": "node --import ./tests/frontend/register.mjs --test tests/frontend/*.test.ts"
   },
   "repository": {
     "type": "git",

@@ -61,7 +61,11 @@ def _drop_kwargs() -> Dict[str, object]:
     uid, gid = user_ids()
     if uid == 0:
         return {}
-    return {"user": uid, "group": gid, "extra_groups": os.getgrouplist(paths.USER, gid)}
+    try:
+        groups = os.getgrouplist(paths.USER, gid)
+    except (KeyError, OSError):
+        groups = [gid]
+    return {"user": uid, "group": gid, "extra_groups": groups}
 
 
 def run(cmd: List[str], timeout: float = 60, as_user: bool = False, env: Optional[Dict[str, str]] = None,
