@@ -1,5 +1,71 @@
 # Changelog
 
+## 1.0.0 (2026-12-28)
+
+Pre-1.0.0 full-codebase audit, hardening, global custom fan curves on SteamOS 3.9.2+, and license compliance:
+
+- **FSR 4 (`allyfsr4` / `fsr4`)**:
+  - Fixed CLI flag parsing for Steam launch options starting with `-` (e.g. `-dx12`, `-novid`) by
+    passing `--launch-options=...` / `--options=...` and `--` before positional arguments.
+  - Added `Fsr4.uninstall()` to clean up unmodified manifest-tracked files when the plugin is
+    removed; `restore_all()` now accepts current Steam launch options per game so user edits made
+    after enabling FSR 4 are preserved; `cancel_fetch` targets the active download worker directly;
+    background scan and session tasks are cancelled cleanly on unload.
+- **Global custom fan curves on SteamOS 3.9.2+**:
+  - Decoupled custom fan curves from the SteamOS < 3.9.2 sleep-pinning workaround so custom curves
+    per profile can be edited and applied on SteamOS 3.9.2+ too, while keeping sleep-pinning off.
+- **Power, Game Profiles & Hardware Modules**:
+  - Serialized `Profiles._push()` and ordered performance profile switching before `power` / `fan`
+    overrides so `steamos-manager` never resets per-game PPT/GPU/fan settings; fixed mutual
+    exclusion between manual PPT and Turbo mode and refreshed GPU clock bounds for both Ally models.
+  - Removed sysfs write side effects from `Display.details()` (probed once on start; `EBUSY`
+    compositor lock treated cleanly as `info`).
+  - Added `Battery.uninstall()` and `on_resume()` wake to restore Steam's charge limit if removed
+    or resumed during "charge to 100 % once".
+  - Hardened `Audio`, `Headphones`, `Mic`, `Vibration`, `Lighting`, `CpuBoost`, `Gyro`, `Emulation`,
+    `GamepadLayout`, and `News` (locked writes, thread-offloaded blocking IO, async `JackWatcher`
+    shutdown, cache invalidation, `is_applied()` guards, and `inputplumber.restart()` resuming
+    emulation & resetting recovery budgets on manual reconnect).
+- **Core, Security, Packaging & Licensing**:
+  - Escaped PipeWire SPA-JSON strings with `json.dumps()` (`chains.py`), fixed non-root GID
+    resolution in `util.user_groups()`, enforced `safefs.sha256()` limits outside `$HOME`, held
+    `settings._lock` around JSON serialization, hardened `updater.py` curl flags (`--proto =https`,
+    `--max-filesize`), locked `restore_backup()` and `prepare_update()`, and added `conflicts` +
+    `live` telemetry to `diagnostics.txt`.
+  - Bundled verbatim `GPL-2.0.txt`, `GPL-3.0.txt`, `LGPL-2.1.txt`, and `LGPL-3.0.txt` license texts
+    under `third_party/licenses/` and packaged them into release zips; normalized zip permissions
+    (`chmod -R u=rwX,go=rX`), dropped `dist/index.js.map`, verified `src/version.ts` and converter
+    submodule freshness, replaced fragile `grep`/`sed` JSON parsing in `install.sh` with Python,
+    removed native `gcc` fallback in `shim/build.sh`, and added CI MinGW compile checks + release
+    changelog validation.
+- **Frontend UX & Stability**:
+  - Fixed `audio_progress` error/cancel stuck spinner, added global error toasts in `mod.*`, guarded
+    async unmounts and debounced slider cancellations across `Power`, `Profiles`, `Graphics`,
+    `Controller`, `Audio`, `Lighting`, `News`, `System`, `QuickAccess`, `Fullscreen`,
+    `settingsEntry`, `layoutPatch`, `controllerArt`, `steamRestart`, `appWatcher`, and `useLive`.
+  - Added full 4-zone/speed/secondary-colour lighting controls to per-game profiles, Vari-Bright
+    turn-off when locked, and game-override banners on CPU Boost and Fan sections.
+
+## 0.9.0 (2026-12-28)
+
+Armoury Crate SE feature parity (Phases 1–3), verified on the ROG Xbox Ally X (SteamOS 3.9.10):
+- **Display & Graphics**: AMD Vari-Bright / Panel Power Saver (`display` module, levels 0–4,
+  optional AC/battery split, Gamescope `EBUSY` lock detection) and live VRAM / GTT telemetry on
+  Overview and Graphics.
+- **Lighting**: sleep ring animation (`sleep_animation`), 4-zone per-quadrant RGB colours (MCU
+  `5A D1 08 0C` on Linux 7.2+ and packed `multi_intensity` on older kernels), and automatic
+  dimming/off on battery (with battery-aware Quick Access brightness slider).
+- **Power & Operating Modes**: new `power` module with automatic AC/battery performance profile
+  switching, manual SPL/SPPT/FPPT wattage limits via `asus-armoury`, Turbo toggle, GPU performance
+  level & manual clock via `steamos-manager`, per-game PPT & GPU overrides, Quick Access operating
+  mode selector, and conflict guards against SimpleDeckyTDP / PowerControl / ORIGAMI / HHD / Ally
+  Center / AllyFanControl.
+- **Hardware Self-Tests & Unified Game Profile Hub**: independent left/right/both grip vibration
+  motor self-test (`vibration.test`), gentle L/R stereo speaker chime (`audio.test_speakers` via
+  `pw-cat`), and unified Game Profiles page allowing editing any saved game without launching it,
+  inline Dolby speaker preset selection, one-click capture of active settings, and FSR 4 status
+  link.
+
 ## 0.8.0 (2026-12-28)
 
 - Graphics — AMD FSR 4 upgrade for compatible DirectX 12 games (FSR 3.1+) on RDNA 3.5 handhelds

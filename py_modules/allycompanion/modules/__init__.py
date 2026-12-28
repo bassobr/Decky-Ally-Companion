@@ -1,6 +1,6 @@
-"""Feature modules in display order. The frontend groups them into pages (Audio: audio, mic, headphones; Controller: emulation,
-vibration, gyro, gamepad_layout; Power & battery: cpu_boost, fan, battery; Lighting: lighting; Game profiles: profiles;
-News: news)."""
+"""Feature modules in display order. The frontend groups them into pages (Audio: audio, mic, headphones;
+Graphics: display, fsr4; Controller: emulation, vibration, gyro, gamepad_layout;
+Power & battery: power, cpu_boost, fan, battery; Lighting: lighting; Game profiles: profiles; News: news)."""
 from __future__ import annotations
 
 from typing import List, Type

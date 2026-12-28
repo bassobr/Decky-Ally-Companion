@@ -13,7 +13,7 @@ export const MODES = [
   { data: "battery", label: "Battery level" },
   { data: "off", label: "Off" },
 ];
-const SPEEDS = [
+export const SPEEDS = [
   { data: "low", label: "Slow" },
   { data: "medium", label: "Medium" },
   { data: "high", label: "Fast" },
@@ -33,8 +33,9 @@ export function hslToHex(hsl: string): string | null {
   return `#${f(0)}${f(8)}${f(4)}`;
 }
 
-function hexToHsl(hex: string): [number, number, number] {
+export function hexToHsl(hex: string): [number, number, number] {
   const n = parseInt(hex.replace("#", ""), 16);
+  if (Number.isNaN(n)) return [0, 0, 100];
   const r = ((n >> 16) & 255) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
   const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2;
   if (max === min) return [0, 0, Math.round(l * 100)];
@@ -59,7 +60,7 @@ export function Swatch({ color }: { color: string }) {
   return <span style={{ display: "inline-block", width: 28, height: 18, borderRadius: 4, background: color, border: "1px solid #fff4" }} />;
 }
 
-const ZONE_LABELS = [
+export const ZONE_LABELS = [
   "Left stick · Zone 1",
   "Left stick · Zone 2",
   "Right stick · Zone 3",
@@ -133,7 +134,7 @@ export function Lighting() {
               </ButtonItem>
             )}
             {["breathing", "cycle", "rainbow"].includes(mode) && (
-              <DropdownItem label="Speed" rgOptions={SPEEDS} selectedOption={d.speed}
+              <DropdownItem label="Speed" rgOptions={SPEEDS} selectedOption={d.speed ?? "medium"}
                 onChange={(o) => void mod.options("lighting", { speed: o.data })} />
             )}
             {mode !== "off" && (

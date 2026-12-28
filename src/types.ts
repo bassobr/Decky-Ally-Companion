@@ -30,7 +30,7 @@ export type ModuleState =
   | "blocked";
 
 /** One module's state; `D` is its details() (Partial: a module whose details fail reports only `error`). */
-export interface ModuleStatus<D = any> {
+export interface ModuleStatus<D = Record<string, unknown>> {
   id: string;
   title: string;
   supported: boolean;
@@ -102,7 +102,8 @@ export interface CpuBoostDetails {
 export interface FanCurve { temps: number[]; pwm1: number[]; pwm2: number[] }
 export interface FanDetails {
   profile: string; pwmEnable: (number | null)[]; rpm: (number | null)[]; temp: number | null; curve: FanCurve | null;
-  snapshotProfiles: string[]; lastEvent: string; override: boolean; fixedByOs: boolean; floorFromC: number;
+  snapshotProfiles: string[]; customProfiles?: string[]; hasCustom?: boolean;
+  lastEvent: string; override: boolean; fixedByOs: boolean; floorFromC: number;
 }
 export interface HealthSample { d: string; h: number; e: number | null; c: number | null }
 export interface BatteryDetails {

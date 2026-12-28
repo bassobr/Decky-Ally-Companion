@@ -11,18 +11,27 @@ import { mod, usePluginState } from "../store";
 import type { AudioDetails, GameProfile, Option, PerAppPreset } from "../types";
 import { presetLabel } from "./Audio";
 import { EMULATION_MODES, emulationLabel } from "../emulationModes";
-import { MODES, pickColor, Swatch } from "./Lighting";
-import { GPU_LEVEL_LABELS } from "./Power";
+import { MODES, pickColor, SPEEDS, Swatch, ZONE_LABELS } from "./Lighting";
+import { clampOrderedPpt, GPU_LEVEL_LABELS } from "./Power";
 
 const LIGHT_MODES = MODES.filter((m) => m.data !== "battery");
 
 /** "sound Movie · Warm · light static #00ff00 · vibration 30 %" */
-function summary(e: GameProfile | undefined, audioEntry: PerAppPreset | undefined, audioDetails: Partial<AudioDetails>): string {
+export function summary(e: GameProfile | undefined, audioEntry: PerAppPreset | undefined, audioDetails: Partial<AudioDetails>): string {
   const parts: string[] = [];
   if (e?.controller) parts.push(emulationLabel(e.controller.mode));
-  if (audioEntry) parts.push(`sound ${presetLabel(audioDetails, audioEntry)}`);
-  if (e?.lighting) parts.push(`light ${e.lighting.mode}${e.lighting.color ? ` ${e.lighting.color}` : ""}`);
-  if (e?.vibration) parts.push(`vibration ${e.vibration.left} %`);
+  if (audioEntry && audioEntry.enabled !== false) parts.push(`sound ${presetLabel(audioDetails, audioEntry)}`);
+  if (e?.lighting) {
+    const lm = e.lighting.mode ?? "static";
+    if (lm === "static" && e.lighting.perZone) parts.push("light 4-zone");
+    else if (["static", "breathing", "cycle"].includes(lm) && e.lighting.color) parts.push(`light ${lm} ${e.lighting.color}`);
+    else parts.push(`light ${lm}`);
+  }
+  if (e?.vibration) {
+    parts.push(e.vibration.left === e.vibration.right
+      ? `vibration ${e.vibration.left} %`
+      : `vibration ${e.vibration.left}/${e.vibration.right} %`);
+  }
   if (e?.performance) parts.push(e.performance.profile);
   if (e?.ppt) parts.push(`PPT ${e.ppt.spl}/${e.ppt.sppt}/${e.ppt.fppt} W`);
   if (e?.gpu) parts.push(`GPU ${e.gpu.level === "manual" && e.gpu.clockMHz ? `${e.gpu.clockMHz} MHz` : e.gpu.level}`);
@@ -63,14 +72,9 @@ function Performance({ appId, entry, set }: { appId: string; entry: GameProfile;
   const sendGpuClk = useDebounced((clk: number) => set("gpu", { level: "manual", clockMHz: clk }));
   const gpuLevels = (power?.details.gpuAvailableLevels ?? []).map((lvl) => ({ data: lvl, label: GPU_LEVEL_LABELS[lvl] ?? lvl }));
   const updatePpt = (k: "spl" | "sppt" | "fppt", val: number) => {
-    let nSpl = k === "spl" ? val : spl;
-    let nSppt = k === "sppt" ? val : sppt;
-    let nFppt = k === "fppt" ? val : fppt;
-    if (k === "spl") { nSppt = Math.max(nSppt, nSpl); nFppt = Math.max(nFppt, nSppt); }
-    else if (k === "sppt") { nSpl = Math.min(nSpl, nSppt); nFppt = Math.max(nFppt, nSppt); }
-    else { nSppt = Math.min(nSppt, nFppt); nSpl = Math.min(nSpl, nSppt); }
-    setSpl(nSpl); setSppt(nSppt); setFppt(nFppt);
-    sendPpt({ spl: nSpl, sppt: nSppt, fppt: nFppt });
+    const next = clampOrderedPpt({ spl, sppt, fppt, [k]: val }, k, pptBounds);
+    setSpl(next.spl); setSppt(next.sppt); setFppt(next.fppt);
+    sendPpt(next);
   };
   return (
     <>
@@ -105,7 +109,8 @@ function Performance({ appId, entry, set }: { appId: string; entry: GameProfile;
             rgOptions={[{ data: "default", label: "As set on the Power page" }, ...gpuLevels]}
             selectedOption={entry.gpu?.level ?? "default"}
             onChange={(o) => {
-              if (o.data === "default") { sendGpuClk.cancel(); set("gpu", null); }
+              if (o.data !== "manual") sendGpuClk.cancel();
+              if (o.data === "default") set("gpu", null);
               else if (o.data === "manual") set("gpu", { level: "manual", clockMHz: gpuClk });
               else set("gpu", { level: o.data });
             }} />
@@ -142,7 +147,8 @@ function GameAudio({ appId, name }: { appId: string; name: string }) {
   const audio = usePluginState().state?.modules.audio;
   if (!audio || !isActive(audio) || !audio.details.setup?.done) return null;
   const d = audio.details;
-  const per = d.perApp?.[appId];
+  const rawPer = d.perApp?.[appId];
+  const per = rawPer && rawPer.enabled !== false ? rawPer : undefined;
   const g = d.global;
   const profiles = (d.profiles ?? []).map((p: Option) => ({ data: p.id, label: p.label }));
   const voicings = (d.voicings ?? []).map((v: Option) => ({ data: v.id, label: v.label }));
@@ -178,11 +184,17 @@ function GameEditor({ appId, label, isRunning, onClose, onRemove }: {
   const entry: GameProfile = prof?.details.apps?.[appId] ?? {};
   const set = (part: string, values: unknown) => void mod.action("profiles", "set_app", { appId, part, values, name: label });
   const l = entry.lighting;
+  const lMode = l?.mode ?? "static";
+  const lColor = l?.color ?? "#ffffff";
+  const lColor2 = l?.color2 ?? "#000000";
+  const lPerZone = !!l?.perZone;
+  const lZones = Array.isArray(l?.zones) && l.zones.length === 4 ? l.zones : [lColor, lColor, lColor, lColor];
   // the game's own value, else the current one: switching a part on starts from what is set now
   const brightNow = l?.brightness ?? light?.details.brightness ?? 60;
   const strengthNow = entry.vibration?.left ?? vib?.details.left ?? 50;
   const [bright, setBright] = useState<number>(brightNow);
   const [strength, setStrength] = useState<number>(strengthNow);
+  const [capturing, setCapturing] = useState(false);
   useEffect(() => setBright(brightNow), [brightNow]);
   useEffect(() => setStrength(strengthNow), [strengthNow]);
   const sendBright = useDebounced((v: number) => {
@@ -191,25 +203,50 @@ function GameEditor({ appId, label, isRunning, onClose, onRemove }: {
   const sendStrength = useDebounced((v: number) => {
     if (entry.vibration) set("vibration", { left: v, right: v });
   });
-  const baseLight = () => ({ mode: light?.details.mode ?? "static", color: light?.details.color ?? "#ffffff",
-    color2: light?.details.color2 ?? "#000000", perZone: light?.details.perZone ?? false,
-    zones: light?.details.zones, brightness: light?.details.brightness ?? 60, speed: light?.details.speed ?? "medium" });
+  const setLight = (patch: Record<string, unknown>) => {
+    sendBright.cancel();
+    set("lighting", { ...l, ...patch });
+  };
+  const setZone = (idx: number, hex: string) => {
+    const next = [...lZones];
+    next[idx] = hex;
+    setLight({ zones: next });
+  };
+  const baseLight = () => {
+    const gMode = light?.details.mode ?? "static";
+    return {
+      mode: gMode === "battery" ? "static" : gMode,
+      color: light?.details.color ?? "#ffffff",
+      color2: light?.details.color2 ?? "#000000",
+      perZone: light?.details.perZone ?? false,
+      zones: light?.details.zones,
+      brightness: light?.details.brightness ?? 60,
+      speed: light?.details.speed ?? "medium",
+    };
+  };
 
   const captureCurrent = async () => {
-    const r = await mod.action("profiles", "capture_current", { appId, name: label });
-    if (r.ok && audio && isActive(audio) && audio.details.setup?.done && audio.details.global) {
-      await mod.action("audio", "set_per_app", {
-        appId,
-        entry: { profile: audio.details.global.profile, voicing: audio.details.global.voicing, enabled: true, name: label },
-      });
+    setCapturing(true);
+    try {
+      const r = await mod.action("profiles", "capture_current", { appId, name: label });
+      const activeAudio = audio?.details.resolved ?? audio?.details.global;
+      if (r.ok && audio && audio.enabled && isActive(audio) && audio.details.setup?.done && activeAudio) {
+        await mod.action("audio", "set_per_app", {
+          appId,
+          entry: { profile: activeAudio.profile, voicing: activeAudio.voicing, enabled: true, name: label },
+        });
+      }
+      if (r.ok) toaster.toast({ title: "Game profiles", body: `Captured active settings for ${label}` });
+    } finally {
+      setCapturing(false);
     }
-    if (r.ok) toaster.toast({ title: "Game profiles", body: `Captured active settings for ${label}` });
   };
 
   return (
     <DialogControlsSection>
       <DialogControlsSectionHeader>{isRunning ? `Running game: ${label}` : `Editing: ${label}`}</DialogControlsSectionHeader>
-      <ButtonItem layout="below" description="Snapshots active controller mode, lighting, vibration, power/PPT, GPU, CPU boost and speaker preset into this game's profile."
+      <ButtonItem layout="below" disabled={capturing}
+        description="Snapshots active controller mode, lighting, vibration, power/PPT, GPU, CPU boost and speaker preset into this game's profile."
         onClick={() => void captureCurrent()}>
         Capture active settings
       </ButtonItem>
@@ -228,14 +265,37 @@ function GameEditor({ appId, label, isRunning, onClose, onRemove }: {
             onChange={(on) => { if (!on) sendBright.cancel(); set("lighting", on ? baseLight() : null); }} />
           {l && (
             <>
-              <DropdownItem label="Mode" rgOptions={LIGHT_MODES} selectedOption={l.mode ?? "static"} onChange={(o) => set("lighting", { ...l, mode: o.data })} />
-              {["static", "breathing", "cycle"].includes(l.mode ?? "static") && (
-                <ButtonItem layout="inline" label="Colour" onClick={() => pickColor("Colour", l.color ?? "#ffffff", (c) => set("lighting", { ...l, color: c }))}>
-                  <Swatch color={l.color ?? "#ffffff"} />
+              <DropdownItem label="Mode" rgOptions={LIGHT_MODES} selectedOption={lMode}
+                onChange={(o) => setLight({ mode: o.data })} />
+              {lMode === "static" && (
+                <ToggleField label="Per-zone colours" checked={lPerZone}
+                  onChange={(v) => setLight({ perZone: v, zones: lZones })} />
+              )}
+              {lMode === "static" && lPerZone && ZONE_LABELS.map((zlabel, idx) => (
+                <ButtonItem key={zlabel} layout="inline" label={zlabel}
+                  onClick={() => pickColor(zlabel, lZones[idx], (c) => setZone(idx, c))}>
+                  <Swatch color={lZones[idx]} />
+                </ButtonItem>
+              ))}
+              {((lMode === "static" && !lPerZone) || ["breathing", "cycle"].includes(lMode)) && (
+                <ButtonItem layout="inline" label="Colour" onClick={() => pickColor("Colour", lColor, (c) => setLight({ color: c }))}>
+                  <Swatch color={lColor} />
                 </ButtonItem>
               )}
-              <SliderField label="Brightness" value={bright} min={0} max={100} step={5} showValue valueSuffix=" %"
-                onChange={(v) => { setBright(v); sendBright(v); }} />
+              {lMode === "breathing" && (
+                <ButtonItem layout="inline" label="Second colour" description="Black: fade to dark"
+                  onClick={() => pickColor("Second colour", lColor2, (c) => setLight({ color2: c }))}>
+                  <Swatch color={lColor2} />
+                </ButtonItem>
+              )}
+              {["breathing", "cycle", "rainbow"].includes(lMode) && (
+                <DropdownItem label="Speed" rgOptions={SPEEDS} selectedOption={l.speed ?? "medium"}
+                  onChange={(o) => setLight({ speed: o.data })} />
+              )}
+              {lMode !== "off" && (
+                <SliderField label="Brightness" value={bright} min={0} max={100} step={5} showValue valueSuffix=" %"
+                  onChange={(v) => { setBright(v); sendBright(v); }} />
+              )}
             </>
           )}
         </>
@@ -292,10 +352,13 @@ export function Profiles() {
   const ids = Array.from(new Set([...Object.keys(apps), ...Object.keys(audioApps)])).filter((id) => id !== appId);
   const editingId = selectedId && selectedId !== appId && (apps[selectedId] || audioApps[selectedId]) ? selectedId : null;
   const editingLabel = editingId ? (apps[editingId]?.name || audioApps[editingId]?.name || appName(editingId)) : "";
+  const runningLabel = appId ? appName(appId) : "";
+  const runningHasSaved = !!(appId && (apps[appId] || audioApps[appId]));
   return (
     <DialogBody>
       {appId ? (
-        <GameEditor appId={appId} label={appName(appId)} isRunning={true} />
+        <GameEditor key={appId} appId={appId} label={runningLabel} isRunning={true}
+          onRemove={runningHasSaved ? () => void remove(appId, runningLabel) : undefined} />
       ) : !editingId ? (
         <DialogControlsSection>
           <Field focusable label="No game is running"
@@ -303,7 +366,7 @@ export function Profiles() {
         </DialogControlsSection>
       ) : null}
       {editingId && (
-        <GameEditor appId={editingId} label={editingLabel} isRunning={false}
+        <GameEditor key={editingId} appId={editingId} label={editingLabel} isRunning={false}
           onClose={() => setSelectedId(null)}
           onRemove={() => void remove(editingId, editingLabel)} />
       )}

@@ -1,4 +1,5 @@
 import { Field, ToggleField } from "@decky/ui";
+import { t } from "../strings";
 import type { ModuleStatus } from "../types";
 
 const STATE_TEXT: Record<string, string> = {
@@ -7,14 +8,14 @@ const STATE_TEXT: Record<string, string> = {
   error: "Error",
   stale: "Needs update",
   restart_pending: "Restart Steam to apply",
-  not_supported: "Not supported",
+  not_supported: t.notSupported,
   blocked: "Blocked",
   info: "",
 };
 
 /** One-line summary of a module's state for descriptions. */
 export function stateLine(m: ModuleStatus): string {
-  if (!m.supported) return `Not supported: ${m.message}`;
+  if (!m.supported) return `${t.notSupported}: ${m.message}`;
   if (m.state === "blocked") return `${m.blockedBy} is installed and drives the same hardware. Uninstall it in Decky.`;
   if (m.toggle && !m.enabled && m.state !== "restart_pending") return m.message || "Off";
   const base = STATE_TEXT[m.state] ?? m.state;

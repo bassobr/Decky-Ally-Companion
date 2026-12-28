@@ -1,6 +1,6 @@
 import { ButtonItem, DialogBody, DialogControlsSection, DialogControlsSectionHeader, DropdownItem, Field, Navigation, ProgressBarWithInfo, ToggleField } from "@decky/ui";
 import { toaster } from "@decky/api";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { formatVram } from "../components/LiveValues";
 import { InfoField, isActive, ModuleToggle, TakenField } from "../components/ModuleRow";
 import { useLive } from "../hooks/useLive";
@@ -29,10 +29,17 @@ function DisplaySection({ m }: { m: ModuleStatus<DisplayDetails> }) {
     <DialogControlsSection>
       <DialogControlsSectionHeader>Display &amp; VRAM</DialogControlsSectionHeader>
       {locked ? (
-        <Field focusable label="AMD Vari-Bright (Panel Power Saver)"
-          description={d.variBrightReason || "Unavailable while the compositor owns AMD ABM."}>
-          Locked
-        </Field>
+        <>
+          <Field focusable label="AMD Vari-Bright (Panel Power Saver)"
+            description={d.variBrightReason || "Unavailable while the compositor owns AMD ABM."}>
+            Locked
+          </Field>
+          {m.enabled && (
+            <ButtonItem layout="below" onClick={() => void mod.enable("display", false)}>
+              Turn off Vari-Bright
+            </ButtonItem>
+          )}
+        </>
       ) : (
         <ModuleToggle m={m} label="AMD Vari-Bright (Panel Power Saver)"
           description="Adaptive backlight and contrast management on the built-in display to save battery power."
@@ -125,7 +132,9 @@ function Library({ m }: { m: ModuleStatus<Fsr4Details> }) {
       {d.dllReady && (
         <>
           <ToggleField label="Manage Steam launch options"
-            description={d.autoLaunchOptions ? "Adds and removes WINEDLLOVERRIDES=amdxc64=n,b automatically." : `Manual mode: put ${d.copyOptions?.plain ?? "WINEDLLOVERRIDES=amdxc64=n,b %command%"} in the game's launch options.`}
+            description={d.autoLaunchOptions
+              ? "Adds and removes WINEDLLOVERRIDES=amdxc64=n,b automatically."
+              : `Manual mode: put ${(d.watermark ? d.copyOptions?.watermark : d.copyOptions?.plain) ?? "WINEDLLOVERRIDES=amdxc64=n,b %command%"} in the game's launch options.`}
             checked={!!d.autoLaunchOptions}
             onChange={(v) => void mod.options("fsr4", { autoLaunchOptions: v })} />
           <ToggleField label="AMD FSR 4 watermark" description="Shows AMD's on-screen FSR 4 overlay in games enabled afterwards."
@@ -143,14 +152,17 @@ function Library({ m }: { m: ModuleStatus<Fsr4Details> }) {
 function Games({ m }: { m: ModuleStatus<Fsr4Details> }) {
   const d = m.details;
   const [busy, setBusy] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
+  const setBusySafe = (v: boolean) => { if (mounted.current) setBusy(v); };
   const games = d.games ?? [];
 
   const scan = async () => {
-    setBusy(true);
+    setBusySafe(true);
     try {
       await mod.action("fsr4", "scan");
     } finally {
-      setBusy(false);
+      setBusySafe(false);
     }
   };
 
@@ -163,10 +175,10 @@ function Games({ m }: { m: ModuleStatus<Fsr4Details> }) {
       );
       if (!ok) return;
     }
-    setBusy(true);
+    setBusySafe(true);
     try {
       const appNum = Number(g.appId);
-      const managed = !!d.autoLaunchOptions;
+      const managed = on ? !!d.autoLaunchOptions : g.managed;
       let currentOpts = "";
       if (managed && Number.isFinite(appNum)) {
         try {
@@ -204,12 +216,12 @@ function Games({ m }: { m: ModuleStatus<Fsr4Details> }) {
         }
       }
     } finally {
-      setBusy(false);
+      setBusySafe(false);
     }
   };
 
   const repairAll = async () => {
-    setBusy(true);
+    setBusySafe(true);
     try {
       const r = await mod.action("fsr4", "repair_all");
       if (r.ok) {
@@ -218,27 +230,41 @@ function Games({ m }: { m: ModuleStatus<Fsr4Details> }) {
         toaster.toast({ title: "FSR 4", body: `Repaired ${res.repaired.length} game(s)${failCount ? `, ${failCount} failed` : ""}` });
       }
     } finally {
-      setBusy(false);
+      setBusySafe(false);
     }
   };
 
   const restoreAll = async () => {
     if (!(await confirm("Restore all games", "Remove FSR 4 files and restore launch options for every enabled game?", "Restore all"))) return;
-    setBusy(true);
+    setBusySafe(true);
     try {
-      const r = await mod.action("fsr4", "restore_all");
+      const currentOptions: Record<string, string> = {};
+      for (const g of games) {
+        const appNum = Number(g.appId);
+        if (g.enabled && g.managed && Number.isFinite(appNum)) {
+          try {
+            currentOptions[g.appId] = await readLaunchOptions(appNum);
+          } catch { /* fallback to manifest launch_applied */ }
+        }
+      }
+      const r = await mod.action("fsr4", "restore_all", { currentOptions });
       if (r.ok) {
         const res = r.result as { restored: Record<string, string>; kept: Record<string, string[]> };
+        let optFails = 0;
         for (const [id, opts] of Object.entries(res.restored ?? {})) {
           const appNum = Number(id);
           if (Number.isFinite(appNum)) {
-            try { await writeLaunchOptions(appNum, opts); } catch { /* ignore */ }
+            try { await writeLaunchOptions(appNum, opts); } catch { optFails++; }
           }
         }
-        toaster.toast({ title: "FSR 4", body: "All games restored" });
+        const keptCount = Object.keys(res.kept ?? {}).length;
+        const notes: string[] = [];
+        if (keptCount) notes.push(`${keptCount} game(s) had modified files kept`);
+        if (optFails) notes.push(`${optFails} launch option restore(s) failed`);
+        toaster.toast({ title: "FSR 4", body: notes.length ? `Restored (${notes.join("; ")})` : "All games restored" });
       }
     } finally {
-      setBusy(false);
+      setBusySafe(false);
     }
   };
 

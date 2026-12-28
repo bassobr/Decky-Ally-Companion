@@ -9,19 +9,21 @@ export function useLive(): LiveValues | null {
   const [live, setLive] = useState<LiveValues | null>(null);
   useEffect(() => {
     let stop = false;
+    let timer: number | null = null;
     const tick = async () => {
       try {
         const v = await getLive();
         if (!stop) setLive(v);
       } catch {
         /* keep the last values */
+      } finally {
+        if (!stop) timer = window.setTimeout(() => void tick(), POLL_MS);
       }
     };
     void tick();
-    const id = window.setInterval(() => void tick(), POLL_MS);
     return () => {
       stop = true;
-      window.clearInterval(id);
+      if (timer !== null) window.clearTimeout(timer);
     };
   }, []);
   return live;

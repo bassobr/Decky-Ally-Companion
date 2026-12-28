@@ -41,6 +41,7 @@ def schedule() -> bool:
                  ("DECKY_PLUGIN_RUNTIME_DIR", paths.RUNTIME_DIR), ("DECKY_PLUGIN_LOG_DIR", paths.LOG_DIR),
                  ("PYTHONPATH", copy_dir())):
         env += ["--setenv", f"{k}={v}"]
+    run(["systemctl", "stop", f"{UNIT}.timer"], timeout=10)
     r = run(["systemd-run", "--collect", f"--unit={UNIT}", f"--on-active={DELAY_S}", "--timer-property=AccuracySec=1s",
              "--timer-property=RemainAfterElapse=no",
              *env, "/usr/bin/python3", "-m", "allycompanion.cli", "cleanup"], timeout=15)

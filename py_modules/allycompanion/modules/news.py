@@ -104,9 +104,10 @@ def bios_items(data: Dict[str, Any], installed: str) -> List[Dict[str, Any]]:
         ver = str(f.get("Version", ""))
         path = (f.get("DownloadUrl") or {}).get("Global") or ""
         newer = name == "BIOS" and version_tuple(ver) > version_tuple(installed.split(".")[-1])
+        url = (path if path.startswith("https://") else ASUS_CDN + path) if path else None
         out.append({"id": f"asus:{name}:{ver}", "kind": "bios" if name == "BIOS" else "firmware", "title": f.get("Title"),
                     "version": ver, "date": f.get("ReleaseDate"), "size": f.get("FileSize"),
-                    "url": ASUS_CDN + path if path else None, "sha256": str(f.get("sha256") or "").lower(),
+                    "url": url, "sha256": str(f.get("sha256") or "").lower(),
                     "newer": newer})
     return out
 
@@ -277,7 +278,8 @@ class News(Module):
         return clean, channel, errors
 
     async def mark_seen(self) -> None:
-        self.update_cfg({"seen": sorted(set(self.cfg.get("seen") or []) | {it["id"] for it in self.cfg.get("items") or []})})
+        merged = sorted(set(self.cfg.get("seen") or []) | {it["id"] for it in self.cfg.get("items") or []})
+        self.update_cfg({"seen": merged[-500:]})
 
     async def download_bios(self) -> Dict[str, Any]:
         """The EZ Flash file into ~/Downloads, checked against ASUS' SHA-256 and unpacked."""

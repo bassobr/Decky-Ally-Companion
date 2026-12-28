@@ -1,5 +1,5 @@
 import { ButtonItem, DialogBody, DialogControlsSection, DialogControlsSectionHeader, DropdownItem, Field, ProgressBarWithInfo, SliderField, TextField, ToggleField } from "@decky/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { appName } from "../appWatcher";
 import { InfoField, isActive, ModuleToggle } from "../components/ModuleRow";
 import { useDebounced } from "../hooks/useDebounced";
@@ -58,12 +58,22 @@ function Setup({ m }: { m: ModuleStatus<AudioDetails> }) {
 
 function Presets({ m }: { m: ModuleStatus<AudioDetails> }) {
   const d = m.details;
+  const [testing, setTesting] = useState(false);
   const profiles = (d.profiles ?? []).map((p: Option) => ({ data: p.id, label: p.label }));
   const voicings = (d.voicings ?? []).map((v: Option) => ({ data: v.id, label: v.label }));
   const appId: string | null = d.runningApp ?? null;
-  const per = appId ? d.perApp?.[appId] : undefined;
+  const rawPer = appId ? d.perApp?.[appId] : undefined;
+  const per = rawPer && rawPer.enabled !== false ? rawPer : undefined;
   const g: Partial<PresetChoice> = d.global ?? {};
   const setPer = (entry: unknown) => void mod.action("audio", "set_per_app", { appId, entry });
+  const testSpeakers = async () => {
+    setTesting(true);
+    try {
+      await mod.action("audio", "test_speakers", { channel: "both" });
+    } finally {
+      setTesting(false);
+    }
+  };
   return (
     <>
       <DialogControlsSection>
@@ -72,8 +82,8 @@ function Presets({ m }: { m: ModuleStatus<AudioDetails> }) {
           onChange={(o) => void mod.action("audio", "set_global", { profile: o.data, voicing: g.voicing })} />
         <DropdownItem label="Voicing" rgOptions={voicings} selectedOption={g.voicing}
           onChange={(o) => void mod.action("audio", "set_global", { profile: g.profile, voicing: o.data })} />
-        <ButtonItem layout="below" description="Plays a gentle left-then-right stereo chime to verify speaker balance and DSP tuning."
-          onClick={() => void mod.action("audio", "test_speakers", { channel: "both" })}>
+        <ButtonItem layout="below" disabled={testing} description="Plays a gentle left-then-right stereo chime to verify speaker balance and DSP tuning."
+          onClick={() => void testSpeakers()}>
           Test speakers (L / R)
         </ButtonItem>
       </DialogControlsSection>
@@ -94,16 +104,19 @@ function Presets({ m }: { m: ModuleStatus<AudioDetails> }) {
         ) : (
           <Field focusable label="No game is running" description="Per-game presets are set here or in the Quick Access panel while a game runs." />
         )}
-        {Object.entries(d.perApp ?? {}).filter(([id]) => id !== appId).map(([id, e]: [string, PerAppPreset]) => (
-          <ButtonItem key={id} layout="inline" label={`${e.name || id}: ${presetLabel(d, e)}`}
-            onClick={() => void (async () => {
-              if (await confirm("Remove game preset", `Remove the sound preset for ${e.name || id}?`, "Remove")) {
-                await mod.action("audio", "set_per_app", { appId: id, entry: null });
-              }
-            })()}>
-            Remove
-          </ButtonItem>
-        ))}
+        {Object.entries(d.perApp ?? {}).filter(([id]) => id !== appId).map(([id, e]: [string, PerAppPreset]) => {
+          const label = e.name || appName(id);
+          return (
+            <ButtonItem key={id} layout="inline" label={`${label}: ${presetLabel(d, e)}`}
+              onClick={() => void (async () => {
+                if (await confirm("Remove game preset", `Remove the sound preset for ${label}?`, "Remove")) {
+                  await mod.action("audio", "set_per_app", { appId: id, entry: null });
+                }
+              })()}>
+              Remove
+            </ButtonItem>
+          );
+        })}
       </DialogControlsSection>
     </>
   );
@@ -165,9 +178,17 @@ function Headphones() {
   const [results, setResults] = useState<{ name: string; path: string; source: string }[] | null>(null);
   const [outputs, setOutputs] = useState<{ name: string; description: string }[]>([]);
   const [busy, setBusy] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
   const active = isActive(m);
   useEffect(() => {
-    if (m?.enabled && active) void mod.action("headphones", "outputs").then((r) => setOutputs((r.result as any[]) ?? []));
+    let cancelled = false;
+    if (m?.enabled && active) {
+      void mod.action("headphones", "outputs").then((r) => {
+        if (!cancelled) setOutputs((r.result as { name: string; description: string }[] | null) ?? []);
+      });
+    }
+    return () => { cancelled = true; };
   }, [m?.enabled, active]);
   if (!m || !m.supported) return null;
   const d = m.details;
@@ -175,22 +196,26 @@ function Headphones() {
     setBusy(true);
     try {
       const r = await mod.action("headphones", "search", { query });
-      setResults((r.result as any[]) ?? []);
+      if (mounted.current) setResults((r.result as { name: string; path: string; source: string }[] | null) ?? []);
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   };
   const select = async (e: { name: string; path: string; source: string }) => {
     setBusy(true);
     try {
       await mod.action("headphones", "select", { path: e.path, name: e.name, source: e.source });
-      setResults(null);
+      if (mounted.current) setResults(null);
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   };
   const outputOptions = [{ data: "wired", label: "Wired (3.5 mm jack)" }, ...outputs.map((o) => ({ data: o.name, label: o.description }))];
   if (d.output && d.output !== "wired" && !outputs.some((o) => o.name === d.output)) outputOptions.push({ data: d.output, label: `${d.output} (not connected)` });
+  const eqDesc = d.eq
+    ? [d.eq.name, d.eq.source ? `measured by ${d.eq.source}` : null,
+      `${d.filters ?? 0} filters${d.eq.preamp != null ? `, preamp ${d.eq.preamp} dB` : ""}`].filter(Boolean).join(" · ")
+    : "None yet";
   return (
     <DialogControlsSection>
       <DialogControlsSectionHeader>Headphones</DialogControlsSectionHeader>
@@ -199,7 +224,7 @@ function Headphones() {
         onChange={(on) => void mod.enable("headphones", on)} />
       {m.enabled && isActive(m) && (
         <>
-          <Field focusable label="Profile" description={d.eq ? `${d.eq.name} · measured by ${d.eq.source} · ${d.filters} filters, preamp ${d.eq.preamp} dB` : "None yet"} />
+          <Field focusable label="Profile" description={eqDesc} />
           <DropdownItem label="Headphones on" rgOptions={outputOptions} selectedOption={d.output ?? "wired"}
             onChange={(o) => void mod.action("headphones", "set_output", { output: o.data })} />
           <TextField label="Search your headphones" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -232,7 +257,9 @@ export function Audio() {
           onChange={(on) => void mod.enable("audio", on)} />
         {isActive(m) && done && (
           <>
-            <InfoField label="Playing with" value={`${presetLabel(d, d.dsp?.activePreset)}${d.resolved?.source === "app" ? " (this game)" : ""}`} />
+            {m.enabled && (
+              <InfoField label="Playing with" value={`${presetLabel(d, d.dsp?.activePreset)}${d.resolved?.source === "app" ? " (this game)" : ""}`} />
+            )}
             <InfoField label="Filter chain" value={d.dsp?.paused ? "paused: headphones" : d.dsp?.active ? (d.dsp?.verified ? "running" : "starting") : "stopped"} />
           </>
         )}

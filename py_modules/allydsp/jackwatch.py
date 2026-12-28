@@ -42,6 +42,18 @@ class JackWatcher:
         if self._task:
             self._task.cancel()
             self._task = None
+        self.headphones = None
+
+    async def stop(self) -> None:
+        task = self._task
+        self._task = None
+        if task and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+        self.headphones = None
 
     def kick(self) -> None:
         """A jack event or a resume: check now and a few times right after."""

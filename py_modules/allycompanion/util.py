@@ -54,6 +54,32 @@ def user_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     return env
 
 
+def user_name_for_uid(uid: int) -> Optional[str]:
+    """Resolve username for `uid` from /etc/passwd without importing `pwd` (omitted in Decky Python)."""
+    try:
+        with open("/etc/passwd", "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.split(":")
+                if len(parts) >= 3 and parts[2].isdigit() and int(parts[2]) == uid:
+                    return parts[0]
+    except OSError:
+        pass
+    return None
+
+
+def user_groups(uid: int, gid: int) -> List[int]:
+    """Supplementary groups for `uid`, never resolving root's groups for a non-root uid."""
+    name = user_name_for_uid(uid)
+    if not name:
+        name = paths.USER if (uid == 0 or paths.USER != "root") else None
+    if not name:
+        return [gid]
+    try:
+        return list(os.getgrouplist(name, gid))
+    except (KeyError, OSError):
+        return [gid]
+
+
 def _drop_kwargs() -> Dict[str, object]:
     """subprocess arguments that switch a child of root to the Decky user; empty when not root."""
     if os.geteuid() != 0:
@@ -61,11 +87,7 @@ def _drop_kwargs() -> Dict[str, object]:
     uid, gid = user_ids()
     if uid == 0:
         return {}
-    try:
-        groups = os.getgrouplist(paths.USER, gid)
-    except (KeyError, OSError):
-        groups = [gid]
-    return {"user": uid, "group": gid, "extra_groups": groups}
+    return {"user": uid, "group": gid, "extra_groups": user_groups(uid, gid)}
 
 
 def run(cmd: List[str], timeout: float = 60, as_user: bool = False, env: Optional[Dict[str, str]] = None,

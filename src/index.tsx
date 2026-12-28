@@ -3,7 +3,7 @@ import { staticClasses } from "@decky/ui";
 import { FaGamepad } from "react-icons/fa";
 import { startAppWatcher, stopAppWatcher } from "./appWatcher";
 import { QuickAccess, selectCurrentPanel } from "./components/QuickAccess";
-import { stopLayoutPatch, syncLayoutPatch } from "./layoutPatch";
+import { startLayoutPatch, stopLayoutPatch, syncLayoutPatch } from "./layoutPatch";
 import { ROUTE } from "./navigation";
 import { addSettingsEntry, removeSettingsEntry } from "./settingsEntry";
 import { Fullscreen } from "./pages/Fullscreen";
@@ -14,6 +14,7 @@ export default definePlugin(() => {
   // Not exact: SidebarNavigation keeps the current page in the path below ROUTE.
   routerHook.addRoute(ROUTE, Fullscreen);
   // The UI half of the gamepad layout module lives in Steam's process: follow the switch.
+  startLayoutPatch();
   const unsubscribe = store.subscribe(() => void syncLayoutPatch());
   connectEvents();
   startAppWatcher();

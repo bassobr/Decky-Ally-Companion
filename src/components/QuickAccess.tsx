@@ -52,7 +52,9 @@ function OperatingMode() {
   const active = m.details.activeMode ?? "balanced";
   return (
     <PanelSectionRow>
-      <DropdownItem layout="below" label="Operating mode" rgOptions={options} selectedOption={active}
+      <DropdownItem layout="below" label="Operating mode"
+        description={m.details.pptOverride ? "Running game sets its own PPT limits." : undefined}
+        rgOptions={options} selectedOption={active}
         onChange={(o) => void mod.action("power", "set_mode", { mode: o.data })} />
     </PanelSectionRow>
   );
@@ -64,7 +66,8 @@ function Sound() {
   if (!m || !isActive(m) || !m.details.setup?.done) return null;
   const d = m.details;
   const appId: string | null = d.runningApp ?? null;
-  const per = appId ? d.perApp?.[appId] : undefined;
+  const rawPer = appId ? d.perApp?.[appId] : undefined;
+  const per = rawPer && rawPer.enabled !== false ? rawPer : undefined;
   const profiles: { id: string; label: string }[] = d.profiles ?? [];
   const OFF = "__off", DEFAULT = "__default";
   const options = [
@@ -129,16 +132,19 @@ function LightBrightness() {
   const current = onBatteryDim ? (m?.details.batteryBrightness ?? 20) : (m?.details.brightness ?? 60);
   const [value, setValue] = useState<number>(current);
   useEffect(() => setValue(current), [current]);
-  const send = useDebounced((v: number) => void (own && appId
-    ? mod.action("profiles", "set_app", { appId, part: "lighting", values: { ...own, brightness: v }, name: appName(appId) })
-    : onBatteryDim
-      ? mod.options("lighting", { batteryBrightness: v })
-      : mod.options("lighting", { brightness: v })));
+  // Capture target metadata with the value so a game exit or AC/battery switch during debounce cannot hit the wrong target
+  const send = useDebounced((req: { v: number; appId: string | null; own?: typeof own; onBatteryDim: boolean }) => void (
+    req.own && req.appId
+      ? mod.action("profiles", "set_app", { appId: req.appId, part: "lighting", values: { ...req.own, brightness: req.v }, name: appName(req.appId) })
+      : req.onBatteryDim
+        ? mod.options("lighting", { batteryBrightness: req.v })
+        : mod.options("lighting", { brightness: req.v })
+  ));
   if (!m || !m.enabled || !isActive(m) || m.details.mode === "off") return null;
   return (
     <PanelSectionRow>
       <SliderField label={onBatteryDim ? `${t.lighting} (battery)` : t.lighting} value={value} min={0} max={100} step={5} showValue valueSuffix=" %"
-        onChange={(v) => { setValue(v); send(v); }} />
+        onChange={(v) => { setValue(v); send({ v, appId, own, onBatteryDim }); }} />
     </PanelSectionRow>
   );
 }

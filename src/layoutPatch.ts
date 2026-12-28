@@ -257,11 +257,19 @@ export function revertLayoutPatch(): boolean {
 // ---- keeping the UI half in step with the toggle -------------------------------------
 let syncing = false;
 let again = false;
+let stopped = false;
 let lastWant: string | null = null;
 let failed = false; // a failed attempt is not retried until the wanted state or the rear buttons change
 
+export function startLayoutPatch(): void {
+  stopped = false;
+  failed = false;
+  lastWant = null;
+}
+
 /** Apply or revert to match the fix's enabled flag in the store; report the outcome to the backend. */
 export async function syncLayoutPatch(): Promise<void> {
+  if (stopped) return;
   if (syncing) {
     again = true;
     return;
@@ -270,6 +278,7 @@ export async function syncLayoutPatch(): Promise<void> {
   try {
     do {
       again = false;
+      if (stopped) break;
       const st = store.get()?.modules.gamepad_layout;
       if (!st) continue;
       const on = st.enabled && st.supported && st.state !== "blocked";
@@ -286,22 +295,38 @@ export async function syncLayoutPatch(): Promise<void> {
         failed = false;
       }
       if (paused) {
+        if (failed) continue;
         // reverted in Steam's memory; the backend shows why (reported once: its answer changes the store)
         const reverted = revertLayoutPatch();
-        if (reverted || st.details.ui?.paused !== paused) await reportGamepadLayoutUi({ ok: true, paused });
+        if (reverted || st.details.ui?.paused !== paused) {
+          const r = await reportGamepadLayoutUi({ ok: true, paused });
+          failed = !r?.ok;
+        }
+        continue;
+      }
+      if (want && current && (!st.details.ui || st.details.ui.paused)) {
+        if (!failed && p) {
+          const r = await reportGamepadLayoutUi(p.result);
+          failed = !r?.ok;
+        }
         continue;
       }
       if ((want ? current : !p) || failed) continue;
       if (want) {
         const result = applyLayoutPatch(rear);
+        if (stopped) {
+          revertLayoutPatch();
+          break;
+        }
         failed = !result.ok;
         console.log("[Ally Companion] gamepad layout UI patch", result);
-        await reportGamepadLayoutUi(result);
+        const r = await reportGamepadLayoutUi(result);
+        if (!r?.ok) failed = true;
       } else {
         revertLayoutPatch();
         await reportGamepadLayoutUi(null);
       }
-    } while (again);
+    } while (again && !stopped);
   } catch (e) {
     console.error("[Ally Companion] gamepad layout sync failed", e);
   } finally {
@@ -311,5 +336,7 @@ export async function syncLayoutPatch(): Promise<void> {
 
 /** Plugin unload: leave Steam as we found it (a reload applies again from the settings). */
 export function stopLayoutPatch(): void {
+  stopped = true;
+  again = false;
   if (revertLayoutPatch()) void reportGamepadLayoutUi(null).catch(() => undefined);
 }

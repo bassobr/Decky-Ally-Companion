@@ -53,10 +53,14 @@ class UeventMonitor:
             return
         self._loop = asyncio.get_running_loop()
         sock = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_KOBJECT_UEVENT)
-        sock.setblocking(False)
-        sock.bind((0, GROUP_KERNEL))
+        try:
+            sock.setblocking(False)
+            sock.bind((0, GROUP_KERNEL))
+            self._loop.add_reader(sock.fileno(), self._on_readable)
+        except BaseException:
+            sock.close()
+            raise
         self._sock = sock
-        self._loop.add_reader(sock.fileno(), self._on_readable)
 
     def stop(self) -> None:
         if self._sock is None:

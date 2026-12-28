@@ -12,10 +12,14 @@ import { emulationKind, emulationLabel } from "../../src/emulationModes";
 import { applyLayoutPatch, revertLayoutPatch } from "../../src/layoutPatch";
 import { formatVram } from "../../src/components/LiveValues";
 import { isActive, partBlockedBy, stateLine } from "../../src/components/ModuleRow";
-import { hslToHex } from "../../src/pages/Lighting";
+import { presetLabel } from "../../src/pages/Audio";
+import { hexToHsl, hslToHex } from "../../src/pages/Lighting";
 import { clampOrderedPpt } from "../../src/pages/Power";
+import { summary as profileSummary } from "../../src/pages/Profiles";
+import { startAppWatcher, stopAppWatcher } from "../../src/appWatcher";
 import { readLaunchOptions, writeLaunchOptions } from "../../src/steamLaunchOptions";
 import { warnings } from "../../src/status";
+import { connectEvents, disconnectEvents, mod, store } from "../../src/store";
 import type { ModuleStatus, PluginState } from "../../src/types";
 
 const GRIPS = 1n << 10n;
@@ -234,5 +238,102 @@ describe("steamLaunchOptions", () => {
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(unregCalls, 2);
     delete win.SteamClient;
+  });
+});
+
+describe("pre-1.0.0 frontend fixes", () => {
+  it("formats profile summaries (asymmetric vibration, 4-zone lighting, PPT/GPU, audio)", () => {
+    const audioDetails = {
+      profiles: [{ id: "game", label: "Game" }, { id: "movie", label: "Movie" }],
+      voicings: [{ id: "balanced", label: "Balanced" }, { id: "detailed", label: "Detailed" }],
+    };
+    assert.equal(
+      profileSummary(
+        {
+          controller: { mode: "xbox-elite" },
+          lighting: { mode: "static", perZone: true, brightness: 80 },
+          vibration: { left: 70, right: 40 },
+          performance: { profile: "performance" },
+          ppt: { spl: 25, sppt: 30, fppt: 35 },
+          gpu: { level: "manual", clockMHz: 1800 },
+          cpuBoost: { boost: false },
+        },
+        { profile: "game", voicing: "balanced", enabled: true },
+        audioDetails,
+      ),
+      "Xbox Elite · sound Game · Balanced · light 4-zone · vibration 70/40 % · performance · PPT 25/30/35 W · GPU 1800 MHz · boost off",
+    );
+    assert.equal(profileSummary({ lighting: { mode: "off" } }, undefined, audioDetails), "light off");
+    assert.equal(presetLabel(audioDetails, { profile: "movie", voicing: "detailed" }), "Movie · Detailed");
+    assert.deepEqual(hexToHsl("not-a-hex"), [0, 0, 100]);
+  });
+
+  it("clears audio_progress on error/cancelled and catches RPC rejections in mod.*", async () => {
+    win.__deckyEvents = new Map();
+    win.__deckyToasts = [];
+    const fakeState: any = {
+      version: "0.9.0",
+      device: {},
+      stack: {},
+      conflicts: [],
+      modules: {
+        audio: { id: "audio", title: "Speakers", supported: true, toggle: true, enabled: true, state: "applied", message: "",
+          details: { setup: { done: false, inProgress: true } } },
+        fan: { id: "fan", title: "Fans", supported: true, toggle: true, enabled: false, state: "not_applied", message: "", details: {} },
+      },
+      update: {},
+    };
+    win.__deckyCalls = async (name: string) => {
+      if (name === "get_state") return fakeState;
+      if (name === "set_module_enabled") throw new Error("backend busy");
+      return null;
+    };
+    connectEvents();
+    await store.refresh();
+
+    const listeners = [...(win.__deckyEvents.get("audio_progress") ?? [])];
+    assert.ok(listeners.length > 0);
+    listeners[0]({ kind: "setup", step: "download", status: "running", message: "Downloading", percent: 50, index: 3, total: 7 });
+    assert.equal((store.get()?.modules.audio.details as any).setup.inProgress, true);
+
+    listeners[0]({ kind: "setup", step: "download", status: "error", message: "Failed", percent: 50, index: 3, total: 7 });
+    assert.equal((store.get()?.modules.audio.details as any).setup.inProgress, false);
+
+    const res = await mod.enable("fan", true);
+    assert.equal(res.ok, false);
+    assert.match(String(res.error), /backend busy/);
+    assert.ok(win.__deckyToasts.some((t: any) => String(t.body).includes("backend busy")));
+
+    disconnectEvents();
+    delete win.__deckyCalls;
+    delete win.__deckyToasts;
+  });
+
+  it("ignores invalid app IDs (unAppID <= 0) in appWatcher", async () => {
+    const reported: any[] = [];
+    win.__deckyCalls = async (name: string, args: any[]) => {
+      if (name === "on_running_app_changed") reported.push(args[0]);
+      return null;
+    };
+    let cb: any = null;
+    win.SteamClient = {
+      GameSessions: {
+        RegisterForAppLifetimeNotifications: (fn: any) => {
+          cb = fn;
+          return { unregister: () => {} };
+        },
+      },
+    };
+    win.Router = { MainRunningApp: null };
+    startAppWatcher();
+    cb({ unAppID: 0, bRunning: true });
+    cb({ unAppID: -5, bRunning: true });
+    cb({ unAppID: 1091500, bRunning: true });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(reported, [null, "1091500"]);
+    stopAppWatcher();
+    delete win.SteamClient;
+    delete win.Router;
+    delete win.__deckyCalls;
   });
 });

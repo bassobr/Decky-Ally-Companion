@@ -106,6 +106,7 @@ class Battery(Module):
         super().__init__()
         self._history_task: Optional[asyncio.Task] = None
         self._full_task: Optional[asyncio.Task] = None
+        self._resume_wake: Optional[asyncio.Event] = None
 
     def normalize(self, cfg: Dict[str, Any]) -> None:
         full = cfg.get("fullOnce")
@@ -148,6 +149,23 @@ class Battery(Module):
     async def stop(self) -> None:
         await cancel_task(self._history_task)
         await cancel_task(self._full_task)
+        self._resume_wake = None
+
+    async def on_resume(self, slept_s: float) -> None:
+        if self._resume_wake is not None:
+            self._resume_wake.set()
+
+    async def uninstall(self) -> None:
+        prev = self.cfg.get("fullOnce")
+        if prev is None or self.blocked_by(CHARGE_LIMIT):
+            return
+        try:
+            if (await asyncio.to_thread(self._read_limit) or -1) <= 0:
+                await self._write_limit(int(prev))
+                logger.info("[battery] uninstall: charge limit restored to %d %%", int(prev))
+            self.update_cfg({"fullOnce": None})
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[battery] uninstall charge limit restore failed: %s", e)
 
     async def on_conflicts_changed(self) -> None:
         if self.cfg.get("fullOnce") is not None and self.blocked_by(CHARGE_LIMIT):
@@ -202,7 +220,10 @@ class Battery(Module):
             self._full_task = asyncio.get_running_loop().create_task(self._full_loop())
 
     async def _full_loop(self) -> None:
+        if self._resume_wake is None:
+            self._resume_wake = asyncio.Event()
         while self.cfg.get("fullOnce") is not None:
+            self._resume_wake.clear()
             try:
                 async with self._lock:
                     if self.cfg.get("fullOnce") is None:
@@ -230,7 +251,10 @@ class Battery(Module):
                 raise
             except Exception as e:  # noqa: BLE001
                 logger.warning("[battery] full-charge monitor failed: %s", e)
-            await asyncio.sleep(FULL_ONCE_POLL_S)
+            try:
+                await asyncio.wait_for(self._resume_wake.wait(), FULL_ONCE_POLL_S)
+            except asyncio.TimeoutError:
+                pass
 
     @staticmethod
     def _min_limit() -> int:

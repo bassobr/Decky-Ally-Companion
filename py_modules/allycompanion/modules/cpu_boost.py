@@ -133,7 +133,10 @@ class CpuBoost(Module):
     async def apply(self) -> None:
         if self.blocked_by():
             return
-        await asyncio.to_thread(sysfs.write_str, sysfs.p(BOOST), "0")
+        async with self._lock:
+            if self.blocked_by():
+                return
+            await asyncio.to_thread(sysfs.write_str, sysfs.p(BOOST), "0")
         logger.info("[cpu_boost] boost disabled")
         if self.cap_slips():
             await self.kick_cap("apply")
@@ -235,7 +238,7 @@ class CpuBoost(Module):
     async def _on_power_event(self, event: Dict[str, str]) -> None:
         if not self.active or not self.cap_slips() or not self.cfg.get("refreshOnCharger", True) or self.blocked_by():
             return
-        if event.get("ACTION") != "change" or event.get("POWER_SUPPLY_TYPE") != "Mains":
+        if event.get("ACTION") != "change" or event.get("POWER_SUPPLY_TYPE") not in sysfs.AC_SUPPLY_TYPES:
             return
         self.schedule_refresh("charger")
 
@@ -260,7 +263,7 @@ class CpuBoost(Module):
             if self._kick_requested:
                 self._kick_requested = False
                 await self.kick_cap(f"{reason}:event")
-            elif self._cap_slipped():
+            elif await asyncio.to_thread(self._cap_slipped):
                 await self.kick_cap(f"{reason}:recheck")
                 self._watch_until = loop.time() + WATCH_WINDOW_S  # the firmware is still settling
         await self.notify()

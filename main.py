@@ -30,7 +30,7 @@ class Plugin:
         await asyncio.to_thread(updater.clear_staging)  # a zip from an update that is done or was declined
         self.registry = Registry(MODULES)
         self.settings: Dict[str, Any] = await asyncio.to_thread(settings.load, self.registry.defaults())
-        if migrate.run(self.settings, self.registry.defaults()):
+        if await asyncio.to_thread(migrate.run, self.settings, self.registry.defaults()):
             self._save()
         self.uevent = UeventMonitor()
         try:
@@ -43,6 +43,7 @@ class Plugin:
         self._save()  # the normalized settings
         self.update_task: Optional[asyncio.Task] = None
         self.update_lock = asyncio.Lock()
+        self.restore_lock = asyncio.Lock()
         self.resume = ResumeDetector(self.registry.on_resume)
         self.resume.start()
         spawn(self._startup())
@@ -98,11 +99,12 @@ class Plugin:
     # ---------------------------------------------------------------- modules
     # Any local process can reach these methods through Decky's socket: every argument is checked
     # by the module like a value from settings.json.
-    async def _module_result(self, mid: str, error: str = "", result: Any = None) -> Dict[str, Any]:
+    async def _module_result(self, mid: str, error: str = "", result: Any = None,
+                             include_module_error: bool = True) -> Dict[str, Any]:
         m = self.registry.get(mid)
         st = await m.status_async()  # with what other plugins drive of it
         await decky.emit("module_status", st)
-        err = error or m.last_error
+        err = error or (m.last_error if include_module_error else "")
         return {"ok": not err, "error": err, "result": result, "status": st}
 
     async def set_module_enabled(self, mid: str, enabled: bool) -> Dict[str, Any]:
@@ -135,14 +137,14 @@ class Plugin:
             if fn is None:
                 raise KeyError(f"{mid} has no action {action!r}")
             result = await fn(**(args if isinstance(args, dict) else {}))
-            return await self._module_result(mid, result=result)
+            return await self._module_result(mid, result=result, include_module_error=False)
         except Exception as e:  # noqa: BLE001
             decky.logger.warning("[%s] %s failed: %s", mid, action, e)
-            return await self._module_result(mid, str(e))
+            return await self._module_result(mid, str(e), include_module_error=False)
 
     async def on_running_app_changed(self, app_id: Optional[str]) -> Dict[str, Any]:
         app = str(app_id) if app_id else None
-        if app is not None and not (app.isdigit() and len(app) <= 20):
+        if app is not None and not (app.isascii() and app.isdigit() and len(app) <= 20):
             raise ValueError(f"unexpected app id {app_id!r}")
         await self.registry.on_app_changed(app)
         await self._emit_state()  # pages show the running game's settings
@@ -160,7 +162,8 @@ class Plugin:
 
     async def backup_settings(self) -> Dict[str, Any]:
         audio = self.registry.modules.get("audio")
-        data = backup.build(self.settings["modules"], audio.export() if audio else {}, decky.DECKY_PLUGIN_VERSION)  # type: ignore[attr-defined]
+        audio_data = await asyncio.to_thread(audio.export) if audio else {}  # type: ignore[attr-defined]
+        data = backup.build(self.settings["modules"], audio_data, decky.DECKY_PLUGIN_VERSION)
         name = await asyncio.to_thread(backup.write, data)
         decky.logger.info("settings backed up to %s", name)
         return {"name": name, "dir": backup.backup_dir()}
@@ -169,18 +172,20 @@ class Plugin:
         return {"dir": backup.backup_dir(), "backups": await asyncio.to_thread(backup.listing)}
 
     async def restore_backup(self, name: str) -> Dict[str, Any]:
-        data = await asyncio.to_thread(backup.read, name)
-        restored = await self.registry.restore(data["modules"], backup.TRANSIENT)
-        audio = self.registry.modules.get("audio")
-        if audio and data["audio"] and "audio" not in self.registry.blocked:
-            await audio.restore(data["audio"])  # type: ignore[attr-defined]
-        decky.logger.info("settings restored from %s", name)
-        await self._emit_state()
-        return {"restored": restored}
+        async with self.restore_lock:
+            await self.registry.sync_conflicts()
+            data = await asyncio.to_thread(backup.read, name)
+            restored = await self.registry.restore(data["modules"], backup.TRANSIENT)
+            audio = self.registry.modules.get("audio")
+            if audio and data["audio"] and "audio" not in self.registry.blocked and audio.supported()[0]:
+                await audio.restore(data["audio"])  # type: ignore[attr-defined]
+            decky.logger.info("settings restored from %s", name)
+            await self._emit_state()
+            return {"restored": restored}
 
     async def repair_controller(self) -> Dict[str, Any]:
         """Restart InputPlumber, then send everything the controller MCU keeps again."""
-        ok, error = await inputplumber.restart(self.registry.modules, self.registry.blocked)
+        ok, error = await inputplumber.restart(self.registry.modules, self.registry.blocked, manual=True)
         if not ok:
             return {"ok": False, "error": error}
         decky.logger.info("controller repaired: inputplumber restarted, settings re-sent")
@@ -207,15 +212,16 @@ class Plugin:
     async def prepare_update(self) -> Dict[str, Any]:
         # Asked fresh, never from the cache in settings.json (a file in a directory the user owns):
         # a planted cache entry could point at an older, validly signed release.
-        latest = await asyncio.to_thread(updater.fetch_latest)
-        if not latest:
-            raise RuntimeError("no release published yet")
-        if not updater.is_newer(str(latest.get("version")), decky.DECKY_PLUGIN_VERSION):
-            raise RuntimeError(f"v{latest.get('version')} is not newer than v{decky.DECKY_PLUGIN_VERSION}")
-        self.settings["update"]["latest"] = latest
-        self._save()
-        release = await asyncio.to_thread(updater.verify_release, latest)
-        return await asyncio.to_thread(updater.download_verified, release)
+        async with self.update_lock:
+            latest = await asyncio.to_thread(updater.fetch_latest)
+            if not latest:
+                raise RuntimeError("no release published yet")
+            if not updater.is_newer(str(latest.get("version")), decky.DECKY_PLUGIN_VERSION):
+                raise RuntimeError(f"v{latest.get('version')} is not newer than v{decky.DECKY_PLUGIN_VERSION}")
+            release = await asyncio.to_thread(updater.verify_release, latest)
+            self.settings["update"]["latest"] = latest
+            self._save()
+            return await asyncio.to_thread(updater.download_verified, release)
 
     # ---------------------------------------------------------------- diagnostics
     async def get_diagnostics(self) -> Dict[str, Any]:

@@ -26,12 +26,19 @@ jobs:
       - run: pnpm run typecheck
       - run: pnpm run test
       - run: pnpm audit --prod --audit-level=high
-      - name: Scripts
-        run: bash -n install.sh scripts/*.sh bpf/build.sh shim/build.sh
+      - name: Scripts & FSR 4 shim compile check
+        run: |
+          bash -n install.sh scripts/*.sh bpf/build.sh shim/build.sh
+          sudo apt-get update -qq >/dev/null
+          sudo apt-get install -y -qq zstd gcc-mingw-w64-x86-64-win32 >/dev/null
+          x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Wno-unused-parameter -Wno-cast-function-type -std=gnu11 \
+            -shared -o /tmp/amdxc64.dll shim/src/amdxc64.c shim/src/fsr4i.c -Wl,--kill-at,--no-insert-timestamp -static-libgcc -s
+          x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Wno-unused-parameter -Wno-cast-function-type -std=gnu11 \
+            -DFSR4I_NO_DLLMAIN -o /tmp/test_shim.exe shim/test/test_shim.c shim/src/amdxc64.c shim/src/fsr4i.c -static-libgcc
+          rm -f /tmp/amdxc64.dll /tmp/test_shim.exe
       - name: Assemble runtime pieces (converter, LV2 bundle)
         run: |
           scripts/assemble-converter.sh
-          sudo apt-get install -y -qq zstd >/dev/null
           scripts/fetch-lsp.sh
       - name: Package (unsigned, artifact only)
         run: scripts/package.sh
@@ -59,7 +66,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Backend syntax and tests
         run: |
-          python3 -m compileall -q main.py py_modules/allycompanion py_modules/allydsp py_modules/allyfsr4
+          python3 -m compileall -q main.py py_modules/allycompanion py_modules/allydsp py_modules/allyfsr4 scripts/trim-lv2-manifest.py
           python3 -m pip install --quiet pytest
           python3 -m pytest tests/ -q
 

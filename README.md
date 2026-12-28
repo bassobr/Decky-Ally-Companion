@@ -10,20 +10,20 @@ Tested on both devices; see [Tested devices](#tested-devices) for the few differ
 
 | Page | What it does |
 |---|---|
-| Overview | Device, system interfaces, live sensor values, CPU boost state |
-| Audio | Dolby speaker tuning from ASUS' own driver package as a PipeWire filter chain (profiles, voicings, per-game presets, leveler, dialog enhancer, pre-gain, pause on headphones); microphone noise suppression (RNNoise); headphone EQ with AutoEQ profiles |
-| Graphics | AMD FSR 4.1 upgrade for compatible DX12 games (FSR 3.1+) on RDNA 3.5 handhelds (ROG Xbox Ally X): verified range download of AMD's official `amdxcffx64.dll`, open-source `amdxc64.dll` shim, per-game toggles with anti-cheat warnings, launch option management, session verification and clean SHA-256 rollback |
-| Controller | Controller emulation (Steam Deck, Xbox Elite, Xbox, DualSense Edge, Steam Controller; also per game), grip vibration strength, Enhanced Vibration, rumble on the impulse triggers, gyro axis fix for Steam Input, Steam Input layout without trackpads and phantom rear buttons, reconnect after a hang |
-| Lighting | Joystick rings: static colour, breathing, colour cycle, rainbow, battery level display |
-| Power & battery | CPU boost off (on the Xbox Ally X with the frequency cap kept after charger events), fan curve pinning against fans stuck at full speed after sleep (up to SteamOS 3.9.1; 3.9.2 fixes this itself) and custom curves per profile (from 85 °C never below the factory curve), "charge to 100 % once" on top of Steam's own charge limit, battery health with daily history, controller power saving in sleep, boot sound |
-| Game profiles | Per-game controller type, lighting, vibration strength, performance profile, CPU boost and fan curve (per-game sound lives on the Audio page) |
+| Overview | Device, system interfaces, live sensor values (CPU/GPU/VRAM/GTT/fans/battery/PPT), CPU boost state |
+| Audio | Dolby speaker tuning from ASUS' own driver package as a PipeWire filter chain (profiles, voicings, per-game presets, leveler, dialog enhancer, pre-gain, pause on headphones, L/R speaker test); microphone noise suppression (RNNoise); headphone EQ with AutoEQ profiles |
+| Graphics | AMD Vari-Bright / Panel Power Saver (with optional AC/battery split), live VRAM & GTT telemetry, and AMD FSR 4.1 upgrade for compatible DX12 games (FSR 3.1+) on RDNA 3.5 handhelds (ROG Xbox Ally X): verified range download of AMD's official `amdxcffx64.dll`, open-source `amdxc64.dll` shim, per-game toggles with anti-cheat warnings, launch option management, session verification and clean SHA-256 rollback |
+| Controller | Controller emulation (Steam Deck, Xbox Elite, Xbox, DualSense Edge, Steam Controller; also per game), grip vibration strength with per-motor L/R self-test, Enhanced Vibration, rumble on the impulse triggers, gyro axis fix for Steam Input, Steam Input layout without trackpads and phantom rear buttons, reconnect after a hang |
+| Lighting | Joystick rings: static colour, 4-zone per-quadrant RGB, breathing, colour cycle, rainbow, battery level display, sleep ring animation, and automatic dimming/off on battery |
+| Power & battery | Operating modes (Silent, Balanced, Performance, Turbo, Custom) with automatic AC/battery switching, manual SPL/SPPT/FPPT wattage limits and GPU level/clock, CPU boost off (on the Xbox Ally X with the frequency cap kept after charger events), fan curve pinning against fans stuck at full speed after sleep (up to SteamOS 3.9.1; 3.9.2 fixes this itself) and custom fan curves per profile (available on all SteamOS versions; from 85 °C never below the factory curve), "charge to 100 % once" on top of Steam's own charge limit, battery health with daily history, controller power saving in sleep, boot sound |
+| Game profiles | Unified per-game profile hub: edit any saved game without launching it, one-click capture of current settings, inline speaker preset, controller type, lighting (including 4-zone), vibration strength, performance profile, manual PPT & GPU limits, CPU boost, fan curve and FSR 4 status link |
 | News | SteamOS releases of the installed channel with the Ally-related changes, BIOS for the board (EZ Flash download), known issues; new items as a toast |
 | System | Plugin updates, settings backup and restore, diagnostics |
 
-The Quick Access panel only holds what changes during a game: a status line, the sound preset for
-the running game, the light brightness and a Steam restart button when a change needs one.
-Everything else is in the fullscreen view (Quick Access → Ally Companion → All settings, or
-Steam's Settings → Ally Companion).
+The Quick Access panel only holds what changes during a game: a status line, the operating mode,
+controller type, sound preset for the running game, battery-aware light brightness and a Steam
+restart button when a change needs one. Everything else is in the fullscreen view
+(Quick Access → Ally Companion → All settings, or Steam's Settings → Ally Companion).
 
 Coming from Ally Fix or Ally DSP: install Ally Companion, then uninstall the old plugin in Decky.
 Until then the matching pages stay passive. Settings, the Dolby tuning and the converter
@@ -43,6 +43,8 @@ and the page names it. They come back once that plugin is uninstalled; disabling
 
 All pages work on both. Differences:
 
+- **AMD FSR 4 upgrade** is Xbox Ally X only (RDNA 3.5 / Radeon 890M); the Ally X (Z1 Extreme /
+  RDNA 3) is detected as unsupported.
 - **Rumble on the impulse triggers** is Xbox Ally X only; the Ally X has no trigger motors.
   Enhanced Vibration works on both.
 - **CPU boost**: on the Xbox Ally X the firmware drops the frequency cap on every charger plug and
@@ -80,9 +82,11 @@ sudo PYTHONPATH=py_modules python3 -m allycompanion.cli diagnostics
 ```bash
 git submodule update --init                # converter (speaker-tuning-to-easyeffects)
 pnpm install && pnpm build                 # frontend
+pnpm typecheck && pnpm test                # frontend typecheck & tests
 python3 -m pytest tests -q                 # backend (CI: Python 3.11, 3.13, 3.14)
 scripts/assemble-converter.sh              # copy the converter from the submodule
 scripts/fetch-lsp.sh                       # bundle the LSP LV2 plugins
+# Optional: rebuild bin/amdxc64.dll via shim/Containerfile (MinGW-w64)
 DECK_SUDO_PASS=... scripts/dev-deploy.sh deck@<ip>   # copy to the handheld, restart Decky
 ```
 

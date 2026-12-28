@@ -283,9 +283,10 @@ def test_cleanup_copies_both_packages_and_schedules(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(cleanup, "run", lambda cmd, **kw: calls.append(cmd) or util.Result(0, "", ""))
     assert cleanup.schedule()
-    for pkg in ("allycompanion", "allydsp"):
+    for pkg in ("allycompanion", "allydsp", "allyfsr4"):
         assert os.path.isfile(os.path.join(cleanup.copy_dir(), pkg, "__init__.py"))
-    cmd = calls[0]
+    assert calls[0] == ["systemctl", "stop", "ally-companion-cleanup.timer"]
+    cmd = calls[1]
     assert cmd[:3] == ["systemd-run", "--collect", "--unit=ally-companion-cleanup"]
     assert f"PYTHONPATH={cleanup.copy_dir()}" in cmd
     assert cmd[-4:] == ["/usr/bin/python3", "-m", "allycompanion.cli", "cleanup"]

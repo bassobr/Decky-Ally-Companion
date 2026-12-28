@@ -6,9 +6,15 @@ import ts from "typescript";
 const MOCKS = {
   "@decky/api": `
     export const callable = (name) => (...args) => globalThis.__deckyCalls?.(name, args) ?? Promise.resolve(null);
-    export const addEventListener = () => {};
-    export const removeEventListener = () => {};
-    export const toaster = { toast: () => {} };
+    export const addEventListener = (ev, cb) => {
+      const map = (globalThis.__deckyEvents ??= new Map());
+      if (!map.has(ev)) map.set(ev, new Set());
+      map.get(ev).add(cb);
+    };
+    export const removeEventListener = (ev, cb) => {
+      globalThis.__deckyEvents?.get(ev)?.delete(cb);
+    };
+    export const toaster = { toast: (t) => globalThis.__deckyToasts?.push(t) };
     export const routerHook = { addRoute: () => {}, removeRoute: () => {}, addPatch: () => {}, removePatch: () => {} };
     export const definePlugin = (fn) => fn;
   `,
@@ -36,6 +42,7 @@ const MOCKS = {
     export const showModal = () => {};
     export const ButtonItem = () => null;
     export const ColorPickerModal = () => null;
+    export const ConfirmModal = () => null;
     export const DialogBody = () => null;
     export const DialogControlsSection = () => null;
     export const DialogControlsSectionHeader = () => null;
@@ -46,6 +53,7 @@ const MOCKS = {
     export const PanelSectionRow = () => null;
     export const ProgressBarWithInfo = () => null;
     export const SliderField = () => null;
+    export const TextField = () => null;
     export const ToggleField = () => null;
   `,
   "react": `

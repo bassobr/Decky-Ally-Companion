@@ -22,12 +22,15 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
-      - name: Verify tag matches package.json version
+      - name: Verify tag matches package.json version and CHANGELOG.md
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           V=$(python3 -c "import json;print(json.load(open('package.json'))['version'])")
           if [ "v$V" != "$GITHUB_REF_NAME" ]; then
             echo "Tag $GITHUB_REF_NAME does not match package.json version $V" >&2; exit 1
+          fi
+          if ! grep -q "^## ${V}\b" CHANGELOG.md; then
+            echo "CHANGELOG.md is missing a '## ${V}' section" >&2; exit 1
           fi
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
@@ -36,7 +39,7 @@ jobs:
       - run: pnpm audit --prod --audit-level=high
       - name: Backend syntax and tests
         run: |
-          python3 -m compileall -q main.py py_modules/allycompanion py_modules/allydsp py_modules/allyfsr4
+          python3 -m compileall -q main.py py_modules/allycompanion py_modules/allydsp py_modules/allyfsr4 scripts/trim-lv2-manifest.py
           python3 -m pip install --quiet pytest
           python3 -m pytest tests/ -q
           bash -n install.sh scripts/*.sh bpf/build.sh shim/build.sh

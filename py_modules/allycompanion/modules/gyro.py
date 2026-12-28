@@ -297,39 +297,50 @@ class Gyro(Module):
 
     async def _apply(self) -> None:
         stock, override = stock_path(), override_path()
-        state = self.override_state()
+        state = await asyncio.to_thread(self.override_state)
         if state == "foreign":
             raise RuntimeError(f"{override} is not managed by this plugin; remove it manually first")
-        stock_text = read_text(stock) or ""
+
+        def _render_and_write() -> bool:
+            stock_text = read_text(stock) or ""
+            try:
+                text = render(stock_text, sha256(stock), self.mode)
+            except RuntimeError:
+                if state == "stale":
+                    os.remove(override)  # never leave an outdated full copy shadowing a newer stock config
+                raise
+            if read_text(override) != text:
+                os.makedirs(os.path.dirname(override), mode=0o755, exist_ok=True)
+                tmp = override + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(text)
+                os.chmod(tmp, 0o644)
+                os.replace(tmp, override)
+                return True
+            return False
+
         try:
-            text = render(stock_text, sha256(stock), self.mode)
+            wrote = await asyncio.to_thread(_render_and_write)
         except RuntimeError:
             if state == "stale":
-                os.remove(override)  # never leave an outdated full copy shadowing a newer stock config
                 await self._restart_inputplumber()
             raise
-        if read_text(override) != text:
-            os.makedirs(os.path.dirname(override), mode=0o755, exist_ok=True)
-            tmp = override + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write(text)
-            os.chmod(tmp, 0o644)
-            os.replace(tmp, override)
+        if wrote:
             logger.info("[gyro] override written (mode %s)", self.mode)
             await self._restart_inputplumber()
-        if await asyncio.to_thread(self._set_convar, self.mode == "complex"):
+        if await self._run_set_convar(self.mode == "complex"):
             self._restart_pending = True
 
     async def _revert(self) -> None:
         override = override_path()
-        state = self.override_state()
+        state = await asyncio.to_thread(self.override_state)
         try:
             if state not in ("foreign", "absent"):
-                os.remove(override)
+                await asyncio.to_thread(os.remove, override)
                 logger.info("[gyro] override removed")
                 await self._restart_inputplumber()
         finally:
-            if await asyncio.to_thread(self._set_convar, False):
+            if await self._run_set_convar(False):
                 self._restart_pending = True
         if state == "foreign":
             raise RuntimeError(f"{override} is not managed by this plugin; not removing it")
@@ -340,29 +351,52 @@ class Gyro(Module):
         restarted, which would reset the controller the other plugin set up; the change takes
         effect at its next start."""
         async with self._lock:
-            text = read_text(override_path())
-            if text is None or MARKER not in text:
-                return  # absent, or the other plugin's own file: theirs stays
-            os.remove(override_path())
-            if await asyncio.to_thread(self._set_convar, False):
+            path = override_path()
+            text = await asyncio.to_thread(read_text, path)
+            removed_override = False
+            if text is not None:
+                if MARKER not in text:
+                    return  # the other plugin's own file: theirs stays
+                await asyncio.to_thread(os.remove, path)
+                removed_override = True
+            elif self.mode != "complex" and not self.cfg.get("steamCfgPrev"):
+                return  # absent and nothing in steam_dev.cfg to clean up
+            changed = await self._run_set_convar(False)
+            if changed:
                 self._restart_pending = True
-            logger.info("[gyro] %s drives the gyro: own override removed (active after the next InputPlumber start)", by)
+            if removed_override or changed:
+                logger.info("[gyro] %s drives the gyro: own override/config removed (active after the next InputPlumber start)", by)
+
+    async def _run_set_convar(self, present: bool) -> bool:
+        self._defer_prev = True
+        self._pending_prev = (False, None)
+        try:
+            changed = bool(await asyncio.to_thread(self._set_convar, present))
+        finally:
+            self._defer_prev = False
+            has_prev, prev_val = self._pending_prev
+            self._pending_prev = (False, None)
+        if has_prev and prev_val != self.cfg.get("steamCfgPrev"):
+            self.update_cfg({"steamCfgPrev": prev_val})
+        return changed
 
     def _set_convar(self, present: bool) -> bool:
         path = steam_cfg()
         text = read_steam_cfg()
         new, prev = edit_steam_cfg(text, present, clean_prev(self.cfg.get("steamCfgPrev")))
-        self.update_cfg({"steamCfgPrev": prev})
-        if new == text:
-            return False
-        if not os.path.isdir(os.path.dirname(path)):
-            raise RuntimeError(f"Steam directory not found: {os.path.dirname(path)}")
-        if new is None:
-            userfs.remove(path)
+        if new != text:
+            if not os.path.isdir(os.path.dirname(path)):
+                raise RuntimeError(f"Steam directory not found: {os.path.dirname(path)}")
+            if new is None:
+                userfs.remove(path)
+            else:
+                userfs.write(path, new.encode("utf-8"), 0o644)
+            logger.info("[gyro] %s %s in steam_dev.cfg", "wrote" if present else "removed", CONVAR)
+        if getattr(self, "_defer_prev", False):
+            self._pending_prev = (True, prev)
         else:
-            userfs.write(path, new.encode("utf-8"), 0o644)
-        logger.info("[gyro] %s %s in steam_dev.cfg", "wrote" if present else "removed", CONVAR)
-        return True
+            self.update_cfg({"steamCfgPrev": prev})
+        return new != text
 
     async def _restart_inputplumber(self) -> None:
         ok, error = await inputplumber.restart(self.ctx.modules if self.ctx else {}, self.ctx.blocked if self.ctx else {})

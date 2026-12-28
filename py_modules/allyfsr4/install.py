@@ -384,13 +384,20 @@ def repair_all(
     return {"repaired": repaired, "failed": failed}
 
 
-def restore_all(manifest_path: str = paths.MANIFEST_PATH) -> Dict[str, Any]:
+def restore_all(
+    manifest_path: str = paths.MANIFEST_PATH,
+    current_options: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
     """Remove all placed files for every game in the manifest; returns restored launch options per app."""
     entries = load_manifest(manifest_path)
+    cur_map = current_options if isinstance(current_options, dict) else {}
     restored: Dict[str, str] = {}
     kept: Dict[str, List[str]] = {}
     for appid, entry in list(entries.items()):
-        res = disable_game(appid, entry.get("launch_applied") or "", manifest_path=manifest_path)
+        cur_opts = cur_map.get(appid)
+        if not isinstance(cur_opts, str):
+            cur_opts = entry.get("launch_applied") or ""
+        res = disable_game(appid, cur_opts, manifest_path=manifest_path)
         if entry.get("launch_applied") is not None:
             restored[appid] = res["launchOptions"]
         if res["kept"]:

@@ -109,7 +109,7 @@ class Fan(Module):
     id = "fan"
     title = "Fan curve pinning"
     toggle = True
-    defaults = {"enabled": False, "curves": {}}
+    defaults: Dict[str, Any] = {"enabled": False, "curves": {}, "customCurves": {}}
 
     def __init__(self) -> None:
         super().__init__()
@@ -117,26 +117,33 @@ class Fan(Module):
         self._last_event = ""
         self._override: Optional[Curve] = None  # game profile curve, pinned while the game runs
         self._factory: Dict[str, Curve] = {}  # per thermal profile, read from the EC; never from a file
+        self._defer_save = False
+        self._pending_save: Tuple[Optional[Tuple[str, Curve]], Optional[Tuple[str, Curve]]] = (None, None)
 
     def normalize(self, cfg: Dict[str, Any]) -> None:
-        curves: Dict[str, Curve] = {}
-        raw = cfg.get("curves")
-        for profile, curve in (raw.items() if isinstance(raw, dict) else []):
-            if isinstance(profile, str) and len(profile) <= 32:
-                try:
-                    curves[profile] = sanitize(curve)
-                except (TypeError, ValueError):
-                    pass
-        cfg["curves"] = curves
+        for key in ("curves", "customCurves"):
+            curves: Dict[str, Curve] = {}
+            raw = cfg.get(key)
+            for profile, curve in (raw.items() if isinstance(raw, dict) else []):
+                if isinstance(profile, str) and len(profile) <= 32:
+                    try:
+                        curves[profile] = sanitize(curve)
+                    except (TypeError, ValueError):
+                        pass
+            cfg[key] = curves
+
+    def custom_curves(self) -> Dict[str, Curve]:
+        c = self.cfg.get("customCurves")
+        return dict(c) if isinstance(c, dict) else {}
 
     @property
     def pinning(self) -> bool:
-        """The fix itself: the setting, unless SteamOS handles the firmware bug."""
+        """The sleep-failsafe fix itself: the setting, unless SteamOS handles the firmware bug."""
         return self.enabled and not fixed_by_os()
 
     @property
     def active(self) -> bool:
-        return self.pinning or self._override is not None
+        return self.pinning or self._override is not None or bool(self.custom_curves())
 
     async def reapply_if_enabled(self, force: bool = False) -> None:
         if not self.active or not self.supported()[0]:
@@ -173,7 +180,7 @@ class Fan(Module):
             async with self._lock:
                 if not self.active or self.blocked_by():
                     return
-                self._last_event = await asyncio.to_thread(self._pin, "game profile" if new else "game ended", True)
+                self._last_event = await self._run_pin("game profile" if new else "game ended", True)
         else:
             await self.revert()
 
@@ -244,6 +251,40 @@ class Fan(Module):
         curves[profile] = curve
         self.update_cfg({"curves": curves})
 
+    def _save_custom(self, profile: str, curve: Curve) -> None:
+        custom = self.custom_curves()
+        custom[profile] = curve
+        curves = self.snapshots()
+        curves[profile] = curve
+        self.update_cfg({"customCurves": custom, "curves": curves})
+
+    async def _run_pin(self, reason: str, force_write: bool = False) -> str:
+        """Run _pin() in a worker thread and persist any snapshot updates safely on the event loop."""
+        self._defer_save = True
+        self._pending_save = (None, None)
+        try:
+            done = await asyncio.to_thread(self._pin, reason, force_write)
+        finally:
+            self._defer_save = False
+            save_snap, save_custom = self._pending_save
+            self._pending_save = (None, None)
+        if save_custom is not None:
+            self._save_custom(*save_custom)
+        elif save_snap is not None:
+            self._save_snapshot(*save_snap)
+        return done
+
+    def _pin(self, reason: str, force_write: bool = False) -> str:
+        done, save_snap, save_custom = self._pin_sync(reason, force_write, self.snapshots(), self.custom_curves())
+        if self._defer_save:
+            self._pending_save = (save_snap, save_custom)
+        else:
+            if save_custom is not None:
+                self._save_custom(*save_custom)
+            elif save_snap is not None:
+                self._save_snapshot(*save_snap)
+        return done
+
     def _capture_factory(self, profile: str) -> Curve:
         """The EC's factory curve of the active thermal profile; pwm_enable=3 loads it."""
         self._write_enable(3)
@@ -256,8 +297,14 @@ class Fan(Module):
     def _floored(self, curve: Curve, profile: str) -> Curve:
         return apply_floor(curve, self._factory.get(profile) or self._capture_factory(profile))
 
-    def _pin(self, reason: str, force_write: bool = False) -> str:
-        """Ensure the current profile's curve is loaded and enabled; returns what was done."""
+    def _pin_sync(
+        self,
+        reason: str,
+        force_write: bool,
+        snapshots: Dict[str, Curve],
+        custom_curves: Dict[str, Curve],
+    ) -> Tuple[str, Optional[Tuple[str, Curve]], Optional[Tuple[str, Curve]]]:
+        """Ensure the current profile's curve is loaded and enabled; returns (message, snap_to_save, custom_to_save)."""
         profile = self.profile()
         en1, en2 = self.enable_state()
         curve = self.read_curve()
@@ -267,19 +314,41 @@ class Fan(Module):
             if captured or force_write or en1 != 1 or en2 != 1 or curve != target:
                 self._write_curve(target)
                 self._write_enable(1)
-                return f"pinned the game's curve ({reason})"
-            return ""
-        snap = self.snapshots().get(profile)
+                return f"pinned the game's curve ({reason})", None, None
+            return "", None, None
+
+        custom = custom_curves.get(profile)
+        if custom is not None:
+            try:
+                custom = sanitize(custom)
+            except (TypeError, ValueError):
+                custom = None
+        if custom is not None:
+            captured = profile not in self._factory
+            target = self._floored(custom, profile)
+            save_custom = (profile, target) if target != custom else None
+            if captured or force_write or en1 != 1 or en2 != 1 or curve != target:
+                self._write_curve(target)
+                self._write_enable(1)
+                return f"pinned custom curve for {profile} ({reason})", None, save_custom
+            return "", None, save_custom
+
+        if not self.pinning:
+            # SteamOS 3.9.2+ with custom curve only on other profiles: let firmware manage this profile
+            if en1 == 1 or en2 == 1:
+                self._write_enable(3)
+                return f"firmware curve for {profile} ({reason})", None, None
+            return "", None, None
+
+        snap = snapshots.get(profile)
         if en1 == 1 and en2 == 1 and not force_write:
             if not valid(curve):
-                return ""  # transient read failure: do not adopt garbage
+                return "", None, None  # transient read failure: do not adopt garbage
             if valid(snap) and curve != snap:
-                self._save_snapshot(profile, curve)
-                return f"adopted external curve for {profile}"
+                return f"adopted external curve for {profile}", (profile, curve), None
             if not valid(snap):
-                self._save_snapshot(profile, curve)
-                return f"captured curve for {profile}"
-            return ""
+                return f"captured curve for {profile}", (profile, curve), None
+            return "", None, None
         if valid(snap):
             try:
                 snap = sanitize(snap)
@@ -287,16 +356,15 @@ class Fan(Module):
                 snap = None
         if not valid(snap):
             curve = self._capture_factory(profile)
-            self._save_snapshot(profile, curve)
             action = f"captured factory curve for {profile}"
+            save_snap: Optional[Tuple[str, Curve]] = (profile, curve)
         else:
             curve = self._floored(snap, profile)  # type: ignore[arg-type]
-            if curve != snap:
-                self._save_snapshot(profile, curve)
+            save_snap = (profile, curve) if curve != snap else None
             action = f"restored curve for {profile}"
         self._write_curve(curve)
         self._write_enable(1)
-        return f"{action} ({reason})"
+        return f"{action} ({reason})", save_snap, None
 
     def _failsafe_tripped(self) -> bool:
         t = self.temp()
@@ -317,6 +385,8 @@ class Fan(Module):
 
     def refine(self, state: str, message: str, details: Dict[str, Any]) -> Tuple[str, str]:
         if details.get("fixedByOs") and state in ("applied", "not_applied") and self._override is None:
+            if details.get("hasCustom"):
+                return "applied", f"Custom curve active for {details.get('profile', 'profile')}"
             return "info", NOT_NEEDED
         return state, message
 
@@ -327,7 +397,7 @@ class Fan(Module):
         async with self._lock:
             if not self.active or self.blocked_by():
                 return
-            done = await asyncio.to_thread(self._pin, "apply")
+            done = await self._run_pin("apply")
         self._last_event = done or "pinned"
         logger.info("[fan] %s", self._last_event)
 
@@ -347,8 +417,11 @@ class Fan(Module):
             cur = self.read_curve()
         except OSError:
             pass
+        custom = self.custom_curves()
         return {"profile": profile, "pwmEnable": list(self.enable_state()), "rpm": list(self.rpm()), "temp": self.temp(),
-                "curve": cur, "snapshotProfiles": sorted(self.snapshots()), "lastEvent": self._last_event,
+                "curve": cur, "snapshotProfiles": sorted(self.snapshots()),
+                "customProfiles": sorted(custom), "hasCustom": profile in custom,
+                "lastEvent": self._last_event,
                 "override": self._override is not None, "fixedByOs": fixed_by_os(), "floorFromC": FLOOR_FROM_C}
 
     async def start(self) -> None:
@@ -360,6 +433,10 @@ class Fan(Module):
         await cancel_task(self._task)
         self._task = None
 
+    async def uninstall(self) -> None:
+        if self.active or (self.supported()[0] and self.is_applied()):
+            await self.revert()
+
     async def on_resume(self, slept_s: float) -> None:
         if not self.active:
             return
@@ -368,37 +445,48 @@ class Fan(Module):
             # switched off, the game's curve ended or another plugin came while the EC settled
             if not self.active or self.blocked_by():
                 return
-            done = await asyncio.to_thread(self._pin, "resume", True)
+            done = await self._run_pin("resume", True)
         await asyncio.sleep(RESUME_SETTLE_S)
         async with self._lock:
             if self.active and not self.blocked_by() and await asyncio.to_thread(self._failsafe_tripped):
-                done = await asyncio.to_thread(self._pin, "resume-failsafe", True)
+                done = await self._run_pin("resume-failsafe", True)
                 logger.warning("[fan] fans still in failsafe after resume, re-pinned")
         self._last_event = f"resume: {done}"
         logger.info("[fan] %s", self._last_event)
 
     # ------------------------------------------------------------- actions
     async def restore_factory(self) -> None:
-        """Forget the curve of the current profile and pin the factory one again."""
+        """Forget any custom/remembered curve for the current profile and return to the factory curve."""
+        self.check_feature()
         async with self._lock:
+            profile = await asyncio.to_thread(self.profile)
             curves = self.snapshots()
-            curves.pop(await asyncio.to_thread(self.profile), None)
-            self.update_cfg({"curves": curves})
-            if self.pinning and not self.blocked_by():
-                self._last_event = await asyncio.to_thread(self._pin, "factory-restore", True)
+            curves.pop(profile, None)
+            custom = self.custom_curves()
+            custom.pop(profile, None)
+            self.update_cfg({"curves": curves, "customCurves": custom})
+            if self.blocked_by():
+                return
+            if self.pinning or self._override is not None:
+                self._last_event = await self._run_pin("factory-restore", True)
+            else:
+                await asyncio.to_thread(self._write_enable, 3)
+                self._last_event = f"restored factory curve for {profile}"
+                if not self.active:
+                    self._stop_watchdog()
 
     async def set_curve(self, curve: Dict[str, Any]) -> None:
-        """Custom curve for the current profile; pinned right away."""
-        if not self.pinning:
-            raise RuntimeError(NOT_NEEDED if fixed_by_os() else "turn fan curve pinning on first")
+        """Custom curve for the current thermal profile; pinned right away (works on SteamOS 3.9.2+ too)."""
+        self.check_feature()
         c = sanitize(curve)
         async with self._lock:
-            if not self.pinning or self.blocked_by():
+            if self.blocked_by():
                 return
             profile = await asyncio.to_thread(self.profile)
             floored = await asyncio.to_thread(self._floored, c, profile)
-            self._save_snapshot(profile, floored)
-            self._last_event = await asyncio.to_thread(self._pin, "custom", True)
+            self._save_custom(profile, floored)
+            self._start_watchdog()
+            self._last_event = await self._run_pin("custom", True)
 
     # ------------------------------------------------------------- watchdog
     def _start_watchdog(self) -> None:
@@ -420,10 +508,10 @@ class Fan(Module):
                     if not self.active or self.blocked_by():
                         return
                     if await asyncio.to_thread(self._failsafe_tripped):
-                        done = await asyncio.to_thread(self._pin, "failsafe", True)
+                        done = await self._run_pin("failsafe", True)
                         logger.warning("[fan] failsafe tripped: %s", done)
                     else:
-                        done = await asyncio.to_thread(self._pin, "watchdog")
+                        done = await self._run_pin("watchdog")
                 if done:
                     self._last_event = done
                     logger.info("[fan] %s", done)

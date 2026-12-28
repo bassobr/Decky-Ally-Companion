@@ -128,6 +128,8 @@ class Lighting(Module):
     def __init__(self) -> None:
         super().__init__()
         self._battery_task: Optional[asyncio.Task] = None
+        self._battery_wake: Optional[asyncio.Event] = None
+        self._battery_force = False
         self._resume_task: Optional[asyncio.Task] = None
         self._override: Dict[str, Any] = {}  # per-game values from the profiles module
         self._shown = ""
@@ -264,15 +266,26 @@ class Lighting(Module):
             await self.on_resume(0.0)  # re-applied a moment later, as after sleep
 
     async def on_resume(self, slept_s: float) -> None:
-        if self.enabled and (self._resume_task is None or self._resume_task.done()):
+        if (self.enabled or isinstance(self.cfg.get("sleepAnimation"), bool)) and (
+            self._resume_task is None or self._resume_task.done()
+        ):
             self._resume_task = asyncio.get_running_loop().create_task(self._after_resume())
 
     async def _after_resume(self) -> None:
         for delay in RESUME_DELAYS_S:  # the MCU comes back at an unpredictable moment
             await asyncio.sleep(delay)
-            if not self.blocked_by():
-                await asyncio.to_thread(self._apply_sleep_animation)
-            if self.enabled and self.effective()["mode"] != "battery":
+            if self.blocked_by():
+                return
+            await asyncio.to_thread(self._apply_sleep_animation)
+            if not self.enabled:
+                continue
+            if self.effective()["mode"] == "battery":
+                self._battery_force = True
+                if self._battery_wake is not None:
+                    self._battery_wake.set()
+                elif self._battery_task is None or self._battery_task.done():
+                    await self.reapply_if_enabled()
+            else:
                 await self.reapply_if_enabled()
 
     # ------------------------------------------------------------- hardware
@@ -303,7 +316,7 @@ class Lighting(Module):
                 payload.extend(scale(rgb, brightness))
             level = 0 if brightness <= 0 else 3
             with ally_hid.transaction():
-                if self._shown and not self._shown.startswith(("static", "off")):
+                if not self._shown or not self._shown.startswith(("static", "off")):
                     ally_hid.send_raw(bytes([ally_hid.REPORT_ID, 0xB3, 0x00, EC_MODES["static"], 0, 0, 0, 0xEB, 0, 0, 0, 0, 0]))
                     ally_hid.send_raw(bytes([ally_hid.REPORT_ID, 0xB4]))
                     ally_hid.send_raw(bytes([ally_hid.REPORT_ID, 0xB5]))
@@ -357,40 +370,48 @@ class Lighting(Module):
         return cap, status in ("Charging", "Full") and cap < 100
 
     async def _battery_loop(self) -> None:
+        self._battery_wake = asyncio.Event()
         last = None
         while True:
-            cap, charging = self._battery_state()
+            self._battery_wake.clear()
+            cap, charging = await asyncio.to_thread(self._battery_state)
+            ac = await asyncio.to_thread(sysfs.on_ac)
             rgb, mode = battery_color(cap, charging)
             eff = self.effective()
-            brightness = self.effective_brightness(eff)
+            brightness = self.effective_brightness(eff, ac)
             key = (rgb, mode, brightness)
             if self.blocked_by():
                 return
-            if key != last:
+            force = self._battery_force
+            self._battery_force = False
+            if force or key != last:
                 try:
                     await asyncio.to_thread(self._show, mode, rgb, (0, 0, 0), brightness, "low")
                     last = key
                 except OSError as e:
                     logger.warning("[lighting] battery display failed: %s", e)
-            await asyncio.sleep(BATTERY_POLL_S)
+            try:
+                await asyncio.wait_for(self._battery_wake.wait(), BATTERY_POLL_S)
+            except asyncio.TimeoutError:
+                pass
 
     async def _stop_battery(self) -> None:
         await cancel_task(self._battery_task)
         self._battery_task = None
+        self._battery_wake = None
 
     async def _on_power(self, event: Dict[str, str]) -> None:
         if not self.enabled or self.blocked_by():
             return
         eff = self.effective()
         if eff["mode"] == "battery":
-            async with self._lock:
-                if not self.enabled or self.effective()["mode"] != "battery" or self.blocked_by():
-                    return
-                await self._stop_battery()
-                self._battery_task = asyncio.get_running_loop().create_task(self._battery_loop())
+            if self._battery_wake is not None:
+                self._battery_wake.set()
+            elif self._battery_task is None or self._battery_task.done():
+                await self.reapply_if_enabled()
             return
         if eff.get("dimOnBattery") and not self._override:
             ac = await asyncio.to_thread(sysfs.on_ac)
-            if ac != self._last_ac:
+            if ac is not None and ac != self._last_ac:
                 await self.reapply_if_enabled()
                 await self.notify()
