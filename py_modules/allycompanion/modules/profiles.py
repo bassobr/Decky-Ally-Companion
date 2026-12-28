@@ -25,17 +25,19 @@ from ..module import Module
 from .emulation import MODES as EMULATION_MODES
 from .fan import sanitize as sanitize_curve
 from .lighting import clean_values as clean_light
+from .power import clean_gpu, clean_ppt, ppt_bounds
 from .vibration import clamp
 
 # part name -> module that takes it as an override
 OVERRIDES = {"controller": "emulation", "lighting": "lighting", "vibration": "vibration", "cpuBoost": "cpu_boost",
              "fan": "fan"}
-PARTS = (*OVERRIDES, "performance")
+PARTS = (*OVERRIDES, "performance", "ppt", "gpu")
 PERFORMANCE = "performance"  # the part another plugin may drive (conflicts.py)
 # part -> (module, part of it) another plugin may drive instead
 TARGETS = {"controller": ("emulation", None), "lighting": ("lighting", None), "vibration": ("vibration", "strength"),
            "cpuBoost": ("cpu_boost", None),
-           "fan": ("fan", None), "performance": ("profiles", PERFORMANCE)}
+           "fan": ("fan", None), "performance": ("profiles", PERFORMANCE),
+           "ppt": ("power", None), "gpu": ("power", None)}
 PERF_IFACE = f"{STEAMOS_MANAGER_BUS}.PerformanceProfile1"
 APP_ID = re.compile(r"^\d{1,20}$")
 PERF_PROFILE = re.compile(r"^[a-z0-9_-]{1,32}$")
@@ -63,6 +65,10 @@ def clean_part(part: str, values: Any) -> Optional[Dict[str, Any]]:
     if part == "performance":
         p = values.get("profile")
         return {"profile": p} if isinstance(p, str) and PERF_PROFILE.match(p) else None
+    if part == "ppt":
+        return clean_ppt(values, ppt_bounds())
+    if part == "gpu":
+        return clean_gpu(values)
     return None
 
 
@@ -104,7 +110,7 @@ class Profiles(Module):
         cfg["perfBaseline"] = b if isinstance(b, str) and PERF_PROFILE.match(b) else None
 
     def actions(self):
-        return {"set_app": self.set_app, "remove_app": self.remove_app}
+        return {"set_app": self.set_app, "remove_app": self.remove_app, "capture_current": self.capture_current}
 
     def apps(self) -> Dict[str, Any]:
         a = self.cfg.get("apps")
@@ -154,8 +160,17 @@ class Profiles(Module):
                 logger.exception("[profiles] %s override failed", part)
         try:
             await self._performance((entry or {}).get("performance"))
+            power_mod = mods.get("power")
+            if power_mod is not None and power_mod.supported()[0]:
+                power_ov: Dict[str, Any] = {}
+                if entry and not self.part_blocked_by("ppt") and entry.get("ppt"):
+                    power_ov["ppt"] = entry["ppt"]
+                if entry and not self.part_blocked_by("gpu") and entry.get("gpu"):
+                    power_ov["gpu"] = entry["gpu"]
+                await power_mod.set_override(power_ov if power_ov else None)  # type: ignore[attr-defined]
+                await power_mod.notify()
         except Exception:  # noqa: BLE001
-            logger.exception("[profiles] performance profile failed")
+            logger.exception("[profiles] performance/power profile failed")
 
     async def _performance(self, values: Optional[Dict[str, Any]]) -> None:
         """Set the game's platform profile, remembering the one to go back to."""
@@ -175,9 +190,15 @@ class Profiles(Module):
                 await asyncio.to_thread(set_perf_profile, wanted)
                 logger.info("[profiles] performance profile %s", wanted)
         elif baseline:
-            await asyncio.to_thread(set_perf_profile, baseline)
+            target = baseline
+            power_mod = self.ctx.modules.get("power") if self.ctx else None
+            if power_mod is not None and not power_mod.blocked_by():
+                desired = await asyncio.to_thread(power_mod.desired_profile)  # type: ignore[attr-defined]
+                if desired:
+                    target = desired
+            await asyncio.to_thread(set_perf_profile, target)
             self.update_cfg({"perfBaseline": None})
-            logger.info("[profiles] performance profile back to %s", baseline)
+            logger.info("[profiles] performance profile back to %s", target)
 
     async def set_app(self, appId: str, part: str, values: Optional[Dict[str, Any]] = None, name: str = "") -> None:  # noqa: N803
         """Set (values) or clear (None) one part of a game's profile."""
@@ -214,6 +235,62 @@ class Profiles(Module):
         self.update_cfg({"apps": apps})
         if str(appId) == self.running_app:
             await self._push(None)
+
+    async def capture_current(self, appId: str, name: str = "") -> Dict[str, Any]:  # noqa: N803
+        """Snapshot the currently active global settings into a game's profile (Armoury Crate-style)."""
+        app_id = str(appId)
+        if not APP_ID.match(app_id):
+            raise ValueError(f"unexpected app id {appId!r}")
+        mods = self.ctx.modules if self.ctx else {}
+        apps = self.apps()
+        entry = dict(apps.get(app_id) or {})
+        if name:
+            entry["name"] = str(name)[:80]
+
+        def _put(part: str, val: Any) -> None:
+            if self.part_blocked_by(part):
+                return
+            cleaned = clean_part(part, val)
+            if cleaned is not None:
+                entry[part] = cleaned
+
+        emu = mods.get("emulation")
+        if emu is not None and emu.supported()[0]:
+            _put("controller", {"mode": emu.cfg.get("mode")})
+
+        light = mods.get("lighting")
+        if light is not None and light.supported()[0] and light.enabled:
+            mode = light.cfg.get("mode", "static")
+            if mode != "battery":
+                _put("lighting", {k: light.cfg.get(k) for k in ("mode", "color", "color2", "perZone", "zones", "brightness", "speed")})
+
+        vib = mods.get("vibration")
+        if vib is not None and vib.supported()[0] and vib.enabled:
+            _put("vibration", {"left": vib.cfg.get("left", 50), "right": vib.cfg.get("right", 50)})
+
+        boost = mods.get("cpu_boost")
+        if boost is not None and boost.supported()[0]:
+            _put("cpuBoost", {"boost": not boost.enabled})
+
+        cur_perf = await asyncio.to_thread(get_perf_profile)
+        if cur_perf:
+            _put("performance", {"profile": cur_perf})
+
+        pw = mods.get("power")
+        if pw is not None and pw.supported()[0]:
+            ppt = await asyncio.to_thread(pw.desired_ppt)  # type: ignore[attr-defined]
+            if ppt:
+                _put("ppt", ppt)
+            gpu = pw.desired_gpu()  # type: ignore[attr-defined]
+            if gpu:
+                _put("gpu", gpu)
+
+        if any(p in entry for p in PARTS):
+            apps[app_id] = entry
+            self.update_cfg({"apps": apps})
+            if app_id == self.running_app:
+                await self._push(apps.get(app_id))
+        return entry
 
     async def uninstall(self) -> None:
         if self.cfg.get("perfBaseline"):

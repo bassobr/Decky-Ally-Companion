@@ -1,4 +1,4 @@
-import { ButtonItem, ColorPickerModal, DialogBody, DialogControlsSection, DialogControlsSectionHeader, DropdownItem, Field, showModal, SliderField } from "@decky/ui";
+import { ButtonItem, ColorPickerModal, DialogBody, DialogControlsSection, DialogControlsSectionHeader, DropdownItem, Field, showModal, SliderField, ToggleField } from "@decky/ui";
 import { useEffect, useState } from "react";
 import { appName } from "../appWatcher";
 import { isActive, ModuleToggle } from "../components/ModuleRow";
@@ -59,23 +59,47 @@ export function Swatch({ color }: { color: string }) {
   return <span style={{ display: "inline-block", width: 28, height: 18, borderRadius: 4, background: color, border: "1px solid #fff4" }} />;
 }
 
+const ZONE_LABELS = [
+  "Left stick · Zone 1",
+  "Left stick · Zone 2",
+  "Right stick · Zone 3",
+  "Right stick · Zone 4",
+];
+
 export function Lighting() {
   const m = useModule("lighting");
   const game = useModule("profiles")?.details.runningApp ?? null;
   const d = m?.details ?? {};
   const [brightness, setBrightness] = useState<number>(d.brightness ?? 60);
+  const [batBrightness, setBatBrightness] = useState<number>(d.batteryBrightness ?? 20);
   useEffect(() => setBrightness(d.brightness ?? 60), [d.brightness]);
+  useEffect(() => setBatBrightness(d.batteryBrightness ?? 20), [d.batteryBrightness]);
   const sendBrightness = useDebounced((v: number) => void mod.options("lighting", { brightness: v }));
+  const sendBatBrightness = useDebounced((v: number) => void mod.options("lighting", { batteryBrightness: v }));
   if (!m) return null;
-  const on = m.enabled && isActive(m);
+  const usable = isActive(m);
+  const on = m.enabled && usable;
   const mode = d.mode ?? "static";
   const color = d.color ?? "#ffffff", color2 = d.color2 ?? "#000000";
+  const perZone = !!d.perZone;
+  const zones = Array.isArray(d.zones) && d.zones.length === 4 ? d.zones : [color, color, color, color];
+  const setZone = (idx: number, hex: string) => {
+    const next = [...zones];
+    next[idx] = hex;
+    void mod.options("lighting", { zones: next });
+  };
   return (
     <DialogBody>
       <DialogControlsSection>
         <DialogControlsSectionHeader>Joystick rings</DialogControlsSectionHeader>
         <ModuleToggle m={m} label="Control the lighting" description="Off: the rings keep whatever was set last."
           onChange={(v) => void mod.enable("lighting", v)} />
+        {usable && d.sleepAnimationSupported && (
+          <ToggleField label="Sleep ring animation"
+            description="Pulse the joystick rings while the device is suspended."
+            checked={!!d.sleepAnimation}
+            onChange={(v) => void mod.action("lighting", "set_sleep_animation", { on: v })} />
+        )}
         {on && d.override && (
           // the game's values win: controls here would change the default and seem to do nothing
           <Field focusable label={`${game ? appName(game) : "The running game"} has its own lighting`}
@@ -85,7 +109,19 @@ export function Lighting() {
           <>
             <DropdownItem label="Mode" rgOptions={MODES} selectedOption={mode}
               onChange={(o) => void mod.options("lighting", { mode: o.data })} />
-            {["static", "breathing", "cycle"].includes(mode) && (
+            {mode === "static" && (
+              <ToggleField label="Per-zone colours"
+                description="Set each of the four ring zones independently."
+                checked={perZone}
+                onChange={(v) => void mod.options("lighting", { perZone: v })} />
+            )}
+            {mode === "static" && perZone && ZONE_LABELS.map((label, idx) => (
+              <ButtonItem key={label} layout="inline" label={label}
+                onClick={() => pickColor(label, zones[idx], (c) => setZone(idx, c))}>
+                <Swatch color={zones[idx]} />
+              </ButtonItem>
+            ))}
+            {((mode === "static" && !perZone) || ["breathing", "cycle"].includes(mode)) && (
               <ButtonItem layout="inline" label="Colour" onClick={() => pickColor("Colour", color, (c) => void mod.options("lighting", { color: c }))}>
                 <Swatch color={color} />
               </ButtonItem>
@@ -101,9 +137,22 @@ export function Lighting() {
                 onChange={(o) => void mod.options("lighting", { speed: o.data })} />
             )}
             {mode !== "off" && (
-              <SliderField label="Brightness" value={brightness} min={0} max={100} step={5} showValue valueSuffix=" %"
-                description={mode === "static" ? undefined : "Effects know four levels only."}
-                onChange={(v) => { setBrightness(v); sendBrightness(v); }} />
+              <>
+                <SliderField label="Brightness" value={brightness} min={0} max={100} step={5} showValue valueSuffix=" %"
+                  description={mode === "static" ? undefined : "Effects know four levels only."}
+                  onChange={(v) => { setBrightness(v); sendBrightness(v); }} />
+                <ToggleField label="Dim rings on battery"
+                  description={d.dimOnBattery && d.onAc === false
+                    ? `Active now (${d.effectiveBrightness ?? batBrightness} % on battery).`
+                    : "Automatically lowers or turns off the rings when unplugged."}
+                  checked={!!d.dimOnBattery}
+                  onChange={(v) => void mod.options("lighting", { dimOnBattery: v })} />
+                {d.dimOnBattery && (
+                  <SliderField label="Battery brightness" value={batBrightness} min={0} max={100} step={5} showValue valueSuffix=" %"
+                    description="0 % turns the rings off completely on battery."
+                    onChange={(v) => { setBatBrightness(v); sendBatBrightness(v); }} />
+                )}
+              </>
             )}
           </>
         )}

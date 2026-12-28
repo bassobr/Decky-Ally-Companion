@@ -111,13 +111,47 @@ export interface BatteryDetails {
   chargeLimitSupported: boolean; mcuPowersave: boolean | null; bootSound: boolean | null;
   pendingReboot: boolean; fullOnce: boolean; history: HealthSample[];
 }
-export interface LightingValues { mode: string; color: string; color2: string; brightness: number; speed: string }
+export interface LightingValues {
+  mode: string; color: string; color2: string; perZone?: boolean; zones?: string[];
+  brightness: number; dimOnBattery?: boolean; batteryBrightness?: number; speed: string;
+}
 export interface LightingDetails extends LightingValues {
-  enabled: boolean; shown: string; override: boolean; brightnessRaw: number | null; intensity: string | null;
+  enabled: boolean; shown: string; override: boolean; effectiveBrightness?: number; onAc?: boolean | null;
+  sleepAnimationSupported?: boolean; sleepAnimation?: boolean | null;
+  brightnessRaw: number | null; intensity: string | null;
+}
+export interface VramInfo {
+  vramTotalMiB: number | null; vramUsedMiB: number | null;
+  gttTotalMiB: number | null; gttUsedMiB: number | null;
+}
+export interface DisplayDetails {
+  variBrightSupported: boolean; variBrightLocked?: boolean; variBrightReason?: string;
+  variBrightCurrent: number | null; variBrightTarget: number;
+  variBright: number; splitAcBattery: boolean; variBrightAc: number; variBrightBattery: number;
+  onAc: boolean | null; vram: VramInfo;
+}
+export interface PptValues { spl: number; sppt: number; fppt: number }
+export interface PptBound { min: number; max: number; default: number | null; current: number | null }
+export interface GpuOverride { level: string; clockMHz?: number }
+export type OperatingMode = "silent" | "balanced" | "performance" | "turbo" | "custom";
+export interface PowerDetails {
+  autoProfile: boolean; acProfile: string; batteryProfile: string;
+  availableProfiles: string[]; currentProfile: string | null; activeMode?: OperatingMode | string;
+  onAc: boolean | null; gameOverride: boolean;
+  pptSupported?: boolean; pptBounds?: Record<string, PptBound>;
+  manualPpt?: boolean; splitPptAcBattery?: boolean;
+  ppt?: PptValues; pptAc?: PptValues; pptBattery?: PptValues;
+  pptEffective?: PptValues | null; pptOverride?: boolean;
+  gpuSupported?: boolean; gpuAvailableLevels?: string[];
+  gpuCurrentLevel?: string | null; gpuCurrentClockMHz?: number | null;
+  gpuClockMinMHz?: number; gpuClockMaxMHz?: number;
+  gpuControl?: boolean; gpuLevel?: string; gpuClockMHz?: number;
+  gpuEffective?: GpuOverride | null; gpuOverride?: boolean;
 }
 export interface GameProfile {
   name?: string; controller?: { mode: EmulationMode }; lighting?: Partial<LightingValues>; vibration?: { left: number; right: number };
   cpuBoost?: { boost: boolean }; fan?: { curve: FanCurve }; performance?: { profile: string };
+  ppt?: PptValues; gpu?: GpuOverride;
 }
 export interface ProfilesDetails {
   apps: Record<string, GameProfile>; runningApp: string | null; performanceProfiles: string[]; performanceProfile: string | null;
@@ -147,9 +181,10 @@ export interface Fsr4Details {
   copyOptions: { plain: string; watermark: string }; scanned: boolean; games: Fsr4Game[]; enabledCount: number;
 }
 export interface ModuleDetails {
-  audio: AudioDetails; mic: MicDetails; headphones: HeadphonesDetails; fsr4: Fsr4Details; emulation: EmulationDetails;
-  vibration: VibrationDetails; gyro: GyroDetails; gamepad_layout: GamepadLayoutDetails; cpu_boost: CpuBoostDetails;
-  fan: FanDetails; battery: BatteryDetails; lighting: LightingDetails; profiles: ProfilesDetails; news: NewsDetails;
+  audio: AudioDetails; mic: MicDetails; headphones: HeadphonesDetails; display: DisplayDetails; fsr4: Fsr4Details;
+  emulation: EmulationDetails; vibration: VibrationDetails; gyro: GyroDetails; gamepad_layout: GamepadLayoutDetails;
+  power: PowerDetails; cpu_boost: CpuBoostDetails; fan: FanDetails; battery: BatteryDetails; lighting: LightingDetails;
+  profiles: ProfilesDetails; news: NewsDetails;
 }
 export type ModuleId = keyof ModuleDetails;
 export type ModuleStatuses = { [K in ModuleId]?: ModuleStatus<ModuleDetails[K]> };
@@ -206,8 +241,9 @@ export interface LiveValues {
   cpu: { boost: boolean; avgMHz: number | null; maxMHz: number | null; capMHz: number | null; hwMaxMHz: number | null;
     cores: number; overCap: number; tempC: number | null };
   gpu: { tempC: number | null; clockMHz: number | null; busyPct: number | null; apuW: number | null };
+  vram?: VramInfo;
   fansRpm: (number | null)[];
-  battery: { capacity: number | null; status: string | null; powerW: number | null };
+  battery: { capacity: number | null; status: string | null; powerW: number | null; onAc?: boolean | null };
   platformProfile: string | null;
   pptW: (number | null)[];
 }

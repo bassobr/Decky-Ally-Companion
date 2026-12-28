@@ -91,6 +91,53 @@ audio setup from scratch (ASUS download, venv, 15 presets) finishes in about 30 
     the change: checked on the RC73XA from the official 0.5.4 to a 0.5.6 build installed through
     Decky's installer (new panel after about 6.5 s).
 
+## Done (0.7.4 – 0.8.0, verified on the RC73XA)
+
+21. **Review hardening & test harness** (0.7.4): 22 security, lifecycle, and frontend fixes, partial
+    D-Bus tree resilience for transient InputPlumber source devices, and a Node built-in frontend
+    test suite wired into CI and release workflows.
+22. **AMD FSR 4 upgrade & Graphics page** (0.8.0): user-space `allyfsr4` worker running under
+    system Python as `deck`, vendored LGPL-2.1+ `amdxc64.dll` shim, dual-SHA256 range download from
+    AMD Adrenalin, hardlink rollout with SHA-256 manifest rollback, DX12 FSR 3.1+ Steam/non-Steam
+    game scan, anti-cheat & Authenticode checks, session verdict, and conflict takeover from
+    `FSR4 Injector`.
+
+## Armoury Crate SE Feature Parity (0.9.0)
+
+Verified against live interfaces on the ROG Xbox Ally X (RC73XA, SteamOS 3.9.10, Kernel 7.2.15).
+
+- **Phase 1 – Display, Lighting & AC/DC Automation** *(implemented & device-verified)*
+  - AMD Vari-Bright / Panel Power Saver (`display` module, `card*-eDP-*/amdgpu/panel_power_savings`,
+    levels 0–4) with optional AC/battery split and graceful `EBUSY` detection when Gamescope holds
+    DRM adaptive backlight modulation in `off` mode on Linux 7.2+.
+  - VRAM & GTT live telemetry (`mem_info_vram_total/used`, `mem_info_gtt_total/used`) on Overview
+    and Graphics (UMA size itself remains BIOS-only on Linux).
+  - Lighting parity: sleep ring animation (`sleep_animation`), 4-zone per-quadrant RGB colours
+    (MCU `5A D1 08 0C` on Linux 7.2+ and packed `multi_intensity` on older kernels), and optional
+    automatic dimming / off on battery (including battery-aware Quick Access brightness slider).
+  - Automatic AC/battery performance profile switching (`power` module, driven by `power_supply`
+    uevents and coordinated with per-game overrides).
+
+- **Phase 2 – Manual Operating Modes (TDP/PPT) & GPU Control** *(implemented & device-verified)*
+  - Manual PPT wattage limits via `asus-armoury` (`ppt_pl1_spl`, `ppt_pl2_sppt`, `ppt_pl3_fppt`)
+    with monotonic non-inverting write order, AC/battery split, independent Turbo flag (preserving
+    custom PPT sliders), firmware default restore, and per-game overrides, guarded in `conflicts.py`
+    against SimpleDeckyTDP, PowerControl, ORIGAMI, Handheld Daemon, Ally Center, and AllyFanControl.
+  - GPU performance level & manual clock via `steamos-manager` (`GpuPerformanceLevel1`), global and
+    per game.
+  - Quick Access operating-mode selector (Silent / Balanced / Performance / Turbo / Custom).
+
+- **Phase 3 – Hardware Self-Test & Unified Game Profile Hub** *(implemented & Steam-audited)*
+  - SteamOS 3.9.10 overlap audit confirmed that **HDMI-CEC** (*Settings → Display → HDMI CEC*),
+    **Wi-Fi Power Management** (*Settings → Developer*), and **Stick/Button Input Test & Deadzone
+    Calibration** (*Settings → Controller*) are already native in Steam; intentionally not duplicated.
+  - Ally-specific self-tests Steam does not cover: independent left/right/both grip vibration motor
+    test (`vibration.test(side=...)`) and gentle L/R stereo speaker chime (`audio.test_speakers`) via
+    PipeWire `pw-cat` as the user.
+  - Unified per-game profile hub (`Profiles.tsx` + `profiles.capture_current`): edit any saved game
+    without launching it, inline Dolby speaker preset editing, one-click capture of active settings,
+    and direct link to FSR 4 status on Graphics.
+
 ## Open
 
 - **Decky Loader 4 and the ES module, 64-bit Steam client** (0.6.0): `@decky/ui` 5 and
@@ -120,4 +167,12 @@ audio setup from scratch (ASUS download, venv, 15 presets) finishes in about 30 
   broken packet (no command byte, both sticks get the left curve), its deadzone store accepts 0..64
   while its own defaults are 100, and Steam Input already offers deadzones, outer rings, response
   curves and trigger ranges per game. Button remapping at MCU level would also confuse InputPlumber.
-- **TDP**: Steam shows it for the Ally through steamos-manager (performance profile only).
+- **UMA VRAM allocation resize (`apu_mem`) and Panel Overdrive**: neither is exposed by the Linux
+  `asus-armoury` firmware-attributes driver on the Ally; UMA VRAM stays BIOS-only (we show live
+  VRAM/GTT telemetry instead).
+- **Duplicating native SteamOS controls**: VRR, refresh rate, HDR, Night Mode, battery charge limit,
+  HDMI-CEC (*Settings → Display*), Wi-Fi Power Management (*Settings → Developer*), and generic
+  stick/button input test & deadzone calibration (*Settings → Controller*) all exist natively in
+  SteamOS 3.9 and stay in Steam's own UI. Manual SPL/SPPT/FPPT wattage limits (Phase 2) were
+  revisited because Steam's TDP slider only applies in the performance profile and does not expose
+  separate SPL/SPPT/FPPT or AC/battery/per-game operating modes.

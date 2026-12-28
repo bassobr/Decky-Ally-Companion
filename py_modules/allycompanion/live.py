@@ -63,9 +63,10 @@ def snapshot() -> Dict[str, Any]:
     return {
         "cpu": cpu(),
         "gpu": gpu(),
+        "vram": sysfs.vram_info(),
         "fansRpm": [sysfs.read_int(os.path.join(fan_dir, f"fan{i}_input")) for i in (1, 2)] if fan_dir else [],
         "battery": {"capacity": sysfs.read_int(sysfs.p(f"{bat}/capacity")), "status": sysfs.read_str(sysfs.p(f"{bat}/status")),
-                    "powerW": round(power / 1e6, 1) if power is not None else None},
+                    "powerW": round(power / 1e6, 1) if power is not None else None, "onAc": sysfs.on_ac()},
         "platformProfile": sysfs.read_str(sysfs.p("sys/firmware/acpi/platform_profile")),
         "pptW": [sysfs.read_int(sysfs.p(f"{ARMOURY}/{a}/current_value")) for a in ("ppt_pl1_spl", "ppt_pl2_sppt", "ppt_pl3_fppt")],
     }
