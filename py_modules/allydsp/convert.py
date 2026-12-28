@@ -202,7 +202,8 @@ def convert_all(xml: str, target_sink: str, extras: Dict[str, Any], progress: Pr
     results: Dict[str, Any] = {}
     for i, (p, v) in enumerate(combos):
         if cancel and cancel():
-            raise RuntimeError("cancelled")
+            from .setup_flow import Cancelled
+            raise Cancelled("cancelled")
         if progress:
             progress(100.0 * i / len(combos), f"{PROFILE_LABELS.get(p, p)} / {VOICING_LABELS.get(v, v)}")
         try:

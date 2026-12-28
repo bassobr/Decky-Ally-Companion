@@ -90,8 +90,12 @@ function ThisGame({ appId }: { appId: string }) {
   const [strength, setStrength] = useState<number>(strengthNow);
   useEffect(() => setBright(brightNow), [brightNow]);
   useEffect(() => setStrength(strengthNow), [strengthNow]);
-  const sendBright = useDebounced((v: number) => set("lighting", { ...l, brightness: v }));
-  const sendStrength = useDebounced((v: number) => set("vibration", { left: v, right: v }));
+  const sendBright = useDebounced((v: number) => {
+    if (l) set("lighting", { ...l, brightness: v });
+  });
+  const sendStrength = useDebounced((v: number) => {
+    if (entry.vibration) set("vibration", { left: v, right: v });
+  });
   const baseLight = () => ({ mode: light?.details.mode ?? "static", color: light?.details.color ?? "#ffffff",
     color2: light?.details.color2 ?? "#000000", brightness: light?.details.brightness ?? 60, speed: light?.details.speed ?? "medium" });
   return (
@@ -108,7 +112,7 @@ function ThisGame({ appId }: { appId: string }) {
       {light && isActive(light) && (
         <>
           <ToggleField label="Own lighting" checked={!!l} description={!light.enabled ? "Lighting control is off on the Lighting page." : undefined}
-            onChange={(on) => set("lighting", on ? baseLight() : null)} />
+            onChange={(on) => { if (!on) sendBright.cancel(); set("lighting", on ? baseLight() : null); }} />
           {l && (
             <>
               <DropdownItem label="Mode" rgOptions={LIGHT_MODES} selectedOption={l.mode ?? "static"} onChange={(o) => set("lighting", { ...l, mode: o.data })} />
@@ -130,7 +134,7 @@ function ThisGame({ appId }: { appId: string }) {
         <>
           <ToggleField label="Own vibration strength" checked={!!entry.vibration}
             description={!vib.enabled ? "Lower grip vibration is off on the Controller page." : undefined}
-            onChange={(on) => set("vibration", on ? { left: strength, right: strength } : null)} />
+            onChange={(on) => { if (!on) sendStrength.cancel(); set("vibration", on ? { left: strength, right: strength } : null); }} />
           {entry.vibration && (
             <SliderField label="Strength" value={strength} min={0} max={100} step={5} showValue valueSuffix=" %"
               onChange={(v) => { setStrength(v); sendStrength(v); }} />

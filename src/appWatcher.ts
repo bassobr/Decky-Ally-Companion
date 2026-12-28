@@ -3,6 +3,7 @@ import { onRunningAppChanged } from "./backend";
 
 let unregister: (() => void) | null = null;
 let lastReported: string | null | undefined;
+let endTimer: number | null = null;
 
 export function currentAppId(): string | null {
   try {
@@ -35,8 +36,12 @@ export function startAppWatcher(): void {
   try {
     const reg = (globalThis as any).SteamClient?.GameSessions?.RegisterForAppLifetimeNotifications?.(
       (e: { unAppID: number; bRunning: boolean }) => {
+        if (endTimer !== null) {
+          window.clearTimeout(endTimer);
+          endTimer = null;
+        }
         if (e?.bRunning) report(String(e.unAppID));
-        else setTimeout(() => report(currentAppId()), 800);
+        else endTimer = window.setTimeout(() => { endTimer = null; report(currentAppId()); }, 800);
       },
     );
     unregister = reg?.unregister ? () => reg.unregister() : null;
@@ -46,10 +51,15 @@ export function startAppWatcher(): void {
 }
 
 export function stopAppWatcher(): void {
+  if (endTimer !== null) {
+    window.clearTimeout(endTimer);
+    endTimer = null;
+  }
   try {
     unregister?.();
   } catch {
     /* ignore */
   }
   unregister = null;
+  lastReported = undefined;
 }

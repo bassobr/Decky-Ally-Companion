@@ -8,7 +8,6 @@ REPO="bassobr/Decky-Ally-Companion"
 # Release signing key, pinned here: the key and the verifier must not come from the zip they check.
 PUBKEY="untrusted comment: Ally Companion release signing key
 RWS38f5YBF9P5ORYDqf+/da56swXeggKz5y887jgbzyEA7OZvTB1o1DF"
-RAW="https://raw.githubusercontent.com/$REPO/main/py_modules/allycompanion"
 if [ "$(id -u)" -ne 0 ]; then
   echo "Please run with sudo: sudo bash $0" >&2; exit 1
 fi
@@ -21,6 +20,7 @@ echo "Looking up the latest release..."
 TAG="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/')"
 [ -n "$TAG" ] || { echo "Could not determine the latest release" >&2; exit 1; }
 VERSION="${TAG#v}"; ZIP="ally-companion-$VERSION.zip"; BASE="https://github.com/$REPO/releases/download/$TAG"
+RAW="https://raw.githubusercontent.com/$REPO/$TAG/py_modules/allycompanion"
 echo "Downloading $ZIP ($TAG)..."
 curl -fsSL -o "$TMP/$ZIP" "$BASE/$ZIP"
 curl -fsSL -o "$TMP/SHA256SUMS" "$BASE/SHA256SUMS"
@@ -36,7 +36,7 @@ if (cd "$TMP/verify" && python3 -E -s -m allycompanion.minisign verify "$TMP/SHA
 else
   echo "Release signature INVALID, aborting." >&2; exit 1
 fi
-EXPECTED="$(grep " \*\?$ZIP\$" "$TMP/SHA256SUMS" | head -1 | cut -d' ' -f1)"
+EXPECTED="$(awk -v f="$ZIP" '$2==f || $2=="*"f {print $1; exit}' "$TMP/SHA256SUMS")"
 ACTUAL="$(sha256sum "$TMP/$ZIP" | cut -d' ' -f1)"
 [ -n "$EXPECTED" ] && [ "$EXPECTED" = "$ACTUAL" ] || { echo "Checksum mismatch for $ZIP" >&2; exit 1; }
 echo "Checksum OK. Extracting..."

@@ -59,14 +59,22 @@ elif op == "rmtree":
         shutil.rmtree(p, ignore_errors=True)
 elif op == "unzip":
     archive, dest = args
-    names = []
+    names, total, limit = [], 0, 512 << 20
     with zipfile.ZipFile(archive) as z:
-        for name in z.namelist():
+        for info in z.infolist():
+            name = info.filename
             base = os.path.basename(name)
-            if not base or name.endswith("/"):
+            if base in ("", ".", "..") or name.endswith("/"):
                 continue
-            with z.open(name) as src, open(os.path.join(dest, base), "wb") as dst:
-                shutil.copyfileobj(src, dst)
+            with z.open(info) as src, open(os.path.join(dest, base), "wb") as dst:
+                while True:
+                    chunk = src.read(1 << 20)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > limit:
+                        sys.exit("archive expands beyond %d bytes" % limit)
+                    dst.write(chunk)
             names.append(base)
     print("\n".join(names))
 elif op == "read":

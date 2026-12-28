@@ -29,8 +29,11 @@ declare global {
   interface Window {
     __allyCompanionArtCss?: string | null;
     __allyCompanionArtHooked?: boolean;
+    __allyCompanionArtUnreg?: (() => void) | null;
   }
 }
+
+let artGeneration = 0;
 
 // ---- rendering Steam's own component to markup ----------------------------------------
 const KEEP_CASE = new Set([
@@ -137,19 +140,32 @@ function documents(): Document[] {
 }
 
 /** A window created later (desktop mode opens settings in its own): apply once its sheets are in. */
-function applyWhenReady(popup: any, attempt = 0) {
+function applyWhenReady(popup: any, gen: number, attempt = 0) {
   const uri = window.__allyCompanionArtCss;
-  if (!uri) return;
+  if (!uri || gen !== artGeneration) return;
   const doc = popup?.m_popup?.document;
   if (doc && applyToDocument(doc, uri)) return;
-  if (attempt < RETRY_MS.length) window.setTimeout(() => applyWhenReady(popup, attempt + 1), RETRY_MS[attempt]);
+  if (attempt < RETRY_MS.length) window.setTimeout(() => applyWhenReady(popup, gen, attempt + 1), RETRY_MS[attempt]);
 }
 
-function hookPopups() {
+function unhookPopups() {
+  const unreg = window.__allyCompanionArtUnreg;
+  if (unreg) {
+    try { unreg(); } catch { /* ignore */ }
+    window.__allyCompanionArtUnreg = null;
+    window.__allyCompanionArtHooked = false;
+  }
+}
+
+function hookPopups(gen: number) {
+  unhookPopups();
   if (window.__allyCompanionArtHooked) return;
   const pm = popupManager();
   if (typeof pm?.AddPopupCreatedCallback !== "function") return;
-  pm.AddPopupCreatedCallback((popup: any) => applyWhenReady(popup));
+  const handle = pm.AddPopupCreatedCallback((popup: any) => applyWhenReady(popup, gen));
+  if (typeof handle === "function") window.__allyCompanionArtUnreg = handle;
+  else if (typeof handle?.Unregister === "function") window.__allyCompanionArtUnreg = () => handle.Unregister();
+  else if (typeof handle?.unregister === "function") window.__allyCompanionArtUnreg = () => handle.unregister();
   window.__allyCompanionArtHooked = true;
 }
 
@@ -157,14 +173,17 @@ function hookPopups() {
 export function applyControllerArt(): string {
   const built = buildCss();
   if (!built.css) return built.error ?? "unknown";
+  const gen = ++artGeneration;
   window.__allyCompanionArtCss = built.css;
-  hookPopups();
+  hookPopups(gen);
   let n = 0;
   for (const doc of documents()) if (applyToDocument(doc, built.css)) n++;
   return n > 0 ? "ok" : "diagram rule not found in any window";
 }
 
 export function revertControllerArt(): void {
+  artGeneration++;
   window.__allyCompanionArtCss = null;
+  unhookPopups();
   for (const doc of documents()) removeFromDocument(doc);
 }

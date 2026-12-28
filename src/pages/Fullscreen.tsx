@@ -4,6 +4,7 @@ import { FaBatteryHalf, FaCog, FaGamepad, FaInfoCircle, FaLightbulb, FaListUl, F
 import { ROUTE } from "../navigation";
 import { store, usePluginState } from "../store";
 import { t } from "../strings";
+import { FRONTEND_VERSION } from "../version";
 import { Audio } from "./Audio";
 import { Controller } from "./Controller";
 import { Lighting } from "./Lighting";
@@ -21,7 +22,18 @@ function Fresh({ children }: { children: ReactNode }) {
 
 /** Everything beyond the sidebar essentials, laid out like Steam's own settings. */
 export function Fullscreen() {
-  const { state, error, refresh } = usePluginState();
+  const { state, error, refresh, unloaded } = usePluginState();
+  const stale = unloaded || (!!state && state.version !== FRONTEND_VERSION);
+
+  if (stale) {
+    return (
+      <div style={{ marginTop: "40px" }}>
+        <DialogBody>
+          <Field label={t.staleUi} />
+        </DialogBody>
+      </div>
+    );
+  }
 
   if (!state) {
     return (

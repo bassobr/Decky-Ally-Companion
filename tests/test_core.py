@@ -309,3 +309,13 @@ def test_negative_values_reach_busctl_after_the_option_end(monkeypatch):
     monkeypatch.setattr(dbus, "run", lambda cmd, **kw: calls.append(cmd) or util.Result(0, "", ""))
     dbus.set_property("a.b", "/a", "a.b.I", "MaxChargeLevel", "i", -1, user_bus=True)
     assert calls[0][3] == "--" and calls[0][-2:] == ["i", "-1"]
+
+
+def test_dbus_tree_keeps_paths_on_transient_introspect_error(monkeypatch):
+    partial = "/\n/org/shadowblip/InputPlumber/CompositeDevice0\n"
+    monkeypatch.setattr(dbus, "run", lambda cmd, **kw: util.Result(1, partial, "Unknown object '/.../source/js2'"))
+    assert dbus.tree("org.shadowblip.InputPlumber") == ["/", "/org/shadowblip/InputPlumber/CompositeDevice0"]
+    monkeypatch.setattr(dbus, "run", lambda cmd, **kw: util.Result(1, "", "Service unknown"))
+    with pytest.raises(dbus.DBusError):
+        dbus.tree("org.shadowblip.InputPlumber")
+

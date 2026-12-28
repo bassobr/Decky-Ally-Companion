@@ -341,6 +341,6 @@ the hash to Decky's `utilities/install_plugin`. Decky uninstalls the old version
 a zip; checked beforehand, a bad download never removes the plugin.
 
 Decky calls `_uninstall` also while it replaces the plugin during an update. So `_uninstall` copies
-both Python packages to the data directory and starts the transient timer
+both Python packages to `/run/ally-companion-cleanup` (root, 0700) and starts the transient timer
 `ally-companion-cleanup` (60 s); `cli cleanup` then reverts every module, but only if `plugin.json`
 is still gone, and deletes the data directory. A starting backend stops the timer.

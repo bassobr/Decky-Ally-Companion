@@ -220,11 +220,12 @@ class Lighting(Module):
     def _write_ec(self, mode: str, rgb: Tuple[int, int, int], rgb2: Tuple[int, int, int], brightness: int,
                   speed: str) -> None:
         level = 0 if brightness <= 0 else min(3, 1 + brightness * 3 // 101)
-        ally_hid.send_raw(bytes([ally_hid.REPORT_ID, 0xBA, 0xC5, 0xC4, level]))
         packet = bytes([ally_hid.REPORT_ID, 0xB3, 0x00, EC_MODES[mode], *rgb, SPEEDS.get(speed, 0xEB), 0x00, 0x00, *rgb2])
-        ally_hid.send_raw(packet)
-        ally_hid.send_raw(bytes([ally_hid.REPORT_ID, 0xB4]))
-        ally_hid.send_raw(bytes([ally_hid.REPORT_ID, 0xB5]))
+        with ally_hid.transaction():
+            ally_hid.send_raw(bytes([ally_hid.REPORT_ID, 0xBA, 0xC5, 0xC4, level]))
+            ally_hid.send_raw(packet)
+            ally_hid.send_raw(bytes([ally_hid.REPORT_ID, 0xB4]))
+            ally_hid.send_raw(bytes([ally_hid.REPORT_ID, 0xB5]))
 
     def _show(self, mode: str, rgb: Tuple[int, int, int], rgb2: Tuple[int, int, int], brightness: int, speed: str) -> None:
         # A cancelled caller leaves its thread running: the lock keeps two sequences from interleaving.
@@ -270,5 +271,7 @@ class Lighting(Module):
     async def _on_power(self, event: Dict[str, str]) -> None:
         if self.enabled and self.effective()["mode"] == "battery" and not self.blocked_by():
             async with self._lock:
+                if not self.enabled or self.effective()["mode"] != "battery" or self.blocked_by():
+                    return
                 await self._stop_battery()
                 self._battery_task = asyncio.get_running_loop().create_task(self._battery_loop())

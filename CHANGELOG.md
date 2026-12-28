@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.7.4 (2026-12-28)
+
+- Controller emulation: insert the Quick Access chord mapping inside InputPlumber's `mapping:` block
+  matching its indentation, isolate profile D-Bus errors, remove the profile when another controller
+  plugin takes over (`release`), and wait for absolute post-event recheck delays (2, 5 and 10 s).
+- D-Bus: keep partial object paths from `busctl tree` when a transient InputPlumber source device
+  disappears mid-introspection (seen after resume on SteamOS 3.9.10).
+- Hardware safety and concurrency:
+  - Shared MCU HID lock (`ally_hid.transaction`) so vibration and lighting packets cannot interleave
+    after resume; InputPlumber restarts from the gyro fix now re-send vibration and lighting too.
+  - Lock re-checks in the fan watchdog and lighting power handler, exact factory curve breakpoints
+    in the 85 °C fan floor, finite-number and bool validation in fan curves and vibration strength,
+    locked and fault-tolerant battery full-charge monitor, vibration rebind/uninstall cleanup, and
+    `restart_pending` reporting when `steam_dev.cfg` changes.
+  - Offload synchronous sysfs/ioctl/subprocess writes from the asyncio event loop across modules.
+- Security, DSP and CLI: root-safe `xml_name` validation and partial-download recovery in the speaker
+  DSP, proper `Cancelled` propagation in `convert_all`, URL path basename parsing, `safefs` size
+  limits outside `$HOME`, unzip size limit, backup `TRANSIENT` entries for `emulation.applied` and
+  `gyro.steamCfgPrev`, `SUDO_USER` resolution for CLI commands, prerelease version comparison and
+  staging cleanup in the updater, tag-pinned verifier and exact checksum matching in `install.sh`,
+  and an explicit `bin/` allowlist in `scripts/package.sh`.
+- Frontend and tests: single live poller on Power, blocked-module guard on Headphones, debounce
+  cancellation on Game profiles, stale-bundle guard in Fullscreen, accurate CPU boost override
+  status in Live values, popup-hook and app-end timer cleanup on unload, `pyproject.toml` for
+  `pytest`, and a frontend unit test suite run in CI.
+
 ## 0.7.3 (2026-12-27)
 
 - Controller emulation: in the Xbox Elite and Xbox modes the Quick Access button (Library) opened

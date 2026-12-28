@@ -1,9 +1,9 @@
 """Deferred uninstall.
 
 Decky calls `_uninstall` also while it replaces the plugin during an update, and kills the backend
-seconds later. So `_uninstall` only copies this package to the data directory and starts a transient
-systemd timer; a minute later `cli cleanup` reverts every module, but only if plugin.json is still
-gone. A starting backend cancels the timer.
+seconds later. So `_uninstall` copies both packages into a root-only staging directory under /run
+and starts a transient systemd timer; a minute later `cli cleanup` reverts every module, but only
+if plugin.json is still gone. A starting backend cancels the timer.
 """
 from __future__ import annotations
 
