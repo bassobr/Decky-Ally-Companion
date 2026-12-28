@@ -16,6 +16,7 @@ module may change, each reverted when the plugin is removed:
 | audio | `~/.config/systemd/user/ally-companion-dsp.service` |
 | microphone, headphone EQ | `~/.config/systemd/user/ally-companion-mic.service`, `~/.config/systemd/user/ally-companion-hp.service` |
 | backups | `~/Documents/Ally Companion/` (only when a backup is made; not removed) |
+| fsr4 | Per-game `amdxc64.dll`, `amdxcffx64.dll` (hardlinked) and `fsr4injector.gpu` in enabled game folders, plus Steam launch options (`WINEDLLOVERRIDES=amdxc64=n,b`); all placed files are recorded with their SHA-256 and removed only while unchanged via "Restore all games" |
 | news | `~/Downloads/BIOS-<board>-<version>/` (only when the BIOS download is used; not removed) |
 
 On removal, CPU boost, fan control, vibration strength and Enhanced Vibration go back to the

@@ -11,7 +11,7 @@ rm -rf out; mkdir -p "out/$NAME/dist" "out/$NAME/bin"
 cp plugin.json package.json main.py decky.pyi LICENSE THIRD_PARTY_LICENSES.md README.md minisign.pub "out/$NAME/"
 cp dist/index.js "out/$NAME/dist/"; cp dist/index.js.map "out/$NAME/dist/" 2>/dev/null || true
 cp -R py_modules defaults "out/$NAME/"
-cp bin/ally_ff.bpf.o "out/$NAME/bin/"
+cp bin/ally_ff.bpf.o bin/amdxc64.dll "out/$NAME/bin/"
 cp -R bin/lv2 "out/$NAME/bin/"
 find "out/$NAME" -name "__pycache__" -type d -prune -exec rm -rf {} +
 (cd out && COPYFILE_DISABLE=1 zip -qr "ally-companion-$VERSION.zip" "$NAME" -x "*/._*" "*/.DS_Store")

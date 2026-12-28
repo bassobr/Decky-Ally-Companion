@@ -131,10 +131,25 @@ export interface NewsDetails {
   installed: { steamos: string; bios: string };
 }
 
+export interface Fsr4Gpu {
+  device: number; family: number; rev: number; arch: string; model: string | null; modelName: string; verified: boolean;
+}
+export interface Fsr4Progress { status: "running" | "done" | "error" | "cancelled"; percent: number; message: string }
+export interface Fsr4Game {
+  appId: string; name: string; targetDir: string; ffxDll: string | null; anticheat: boolean; ffxByAmd: boolean;
+  nonSteam: boolean; enabled: boolean; verdict: "ok" | "unused" | "failed" | "unknown"; reason: string;
+  activeModel: string | null; provider: string | null; managed: boolean; missing: string[];
+}
+export interface Fsr4Details {
+  gpu: Fsr4Gpu | null; dllReady: boolean; shimReady: boolean; fetching: boolean; fetchLast: Fsr4Progress | null;
+  recipe: { driver: string; fsr: string; fileVersion: string; downloadMb: number }; eulaUrl: string;
+  watermark: boolean; autoLaunchOptions: boolean; sessionToast: boolean;
+  copyOptions: { plain: string; watermark: string }; scanned: boolean; games: Fsr4Game[]; enabledCount: number;
+}
 export interface ModuleDetails {
-  audio: AudioDetails; mic: MicDetails; headphones: HeadphonesDetails; emulation: EmulationDetails; vibration: VibrationDetails;
-  gyro: GyroDetails; gamepad_layout: GamepadLayoutDetails; cpu_boost: CpuBoostDetails; fan: FanDetails; battery: BatteryDetails;
-  lighting: LightingDetails; profiles: ProfilesDetails; news: NewsDetails;
+  audio: AudioDetails; mic: MicDetails; headphones: HeadphonesDetails; fsr4: Fsr4Details; emulation: EmulationDetails;
+  vibration: VibrationDetails; gyro: GyroDetails; gamepad_layout: GamepadLayoutDetails; cpu_boost: CpuBoostDetails;
+  fan: FanDetails; battery: BatteryDetails; lighting: LightingDetails; profiles: ProfilesDetails; news: NewsDetails;
 }
 export type ModuleId = keyof ModuleDetails;
 export type ModuleStatuses = { [K in ModuleId]?: ModuleStatus<ModuleDetails[K]> };

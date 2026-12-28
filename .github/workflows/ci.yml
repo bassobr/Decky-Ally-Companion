@@ -27,7 +27,7 @@ jobs:
       - run: pnpm run test
       - run: pnpm audit --prod --audit-level=high
       - name: Scripts
-        run: bash -n install.sh scripts/*.sh bpf/build.sh
+        run: bash -n install.sh scripts/*.sh bpf/build.sh shim/build.sh
       - name: Assemble runtime pieces (converter, LV2 bundle)
         run: |
           scripts/assemble-converter.sh
@@ -59,7 +59,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Backend syntax and tests
         run: |
-          python3 -m compileall -q main.py py_modules/allycompanion py_modules/allydsp
+          python3 -m compileall -q main.py py_modules/allycompanion py_modules/allydsp py_modules/allyfsr4
           python3 -m pip install --quiet pytest
           python3 -m pytest tests/ -q
 

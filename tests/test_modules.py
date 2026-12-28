@@ -53,8 +53,8 @@ def _module(cls, cfg=None):
 
 def test_all_modules_have_unique_ids_and_json_defaults():
     reg = Registry(MODULES)
-    assert list(reg.modules) == ["audio", "mic", "headphones", "emulation", "vibration", "gyro", "gamepad_layout", "cpu_boost", "fan",
-                                 "battery", "lighting", "profiles", "news"]
+    assert list(reg.modules) == ["audio", "mic", "headphones", "fsr4", "emulation", "vibration", "gyro", "gamepad_layout",
+                                 "cpu_boost", "fan", "battery", "lighting", "profiles", "news"]
     json.dumps(reg.defaults())  # defaults must be JSON-serialisable
 
 

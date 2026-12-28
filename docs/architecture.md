@@ -56,6 +56,7 @@ modules through four calls: `get_state`, `set_module_enabled`, `set_module_optio
 | Module | Source | Touches |
 |---|---|---|
 | audio | Ally DSP | `~/homebrew/data/Ally Companion/audio` (`settings.json` written by the backend, `setup.json` by the worker), `~/.config/systemd/user/ally-companion-dsp.service` |
+| fsr4 | FSR4 Injector (v1.4.0 / LGPL shim) | `~/homebrew/data/Ally Companion/fsr4/` (`amdxcffx64.dll` downloaded from AMD as the user, `manifest.json`), per-game `amdxc64.dll` + hardlinked `amdxcffx64.dll` + `fsr4injector.gpu` (SHA-256 tracked) and Steam launch options via `SteamClient.Apps` |
 | mic | new | `audio/mic.conf`, `ally-companion-mic.service`: RNNoise (NoiseTorch's `nt-filter` LADSPA build that SteamOS ships) in its own PipeWire process; the cleaned source has session priority 2500, above Valve's loopback source (2010), so it becomes the default |
 | headphones | new | `audio/hp.conf`, `ally-companion-hp.service`: AutoEQ ParametricEQ as built-in biquads (bounded, preamp so the summed response stays at or below 0 dB), smart filter on the headphone sink; runs only while the headphone route (wired) or the chosen sink (Bluetooth, USB) is in use |
 | emulation | Handheld Daemon (idea) | InputPlumber `CompositeDevice.SetTargetDevices` of the built-in controller's device (see Controller emulation) |
