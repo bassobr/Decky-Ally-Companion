@@ -2,29 +2,30 @@
 
 Ally Companion runs **as root** inside Decky Loader (`"flags": ["root"]`), because its hardware
 modules write sysfs attributes, HID feature reports and InputPlumber configuration and load a
-HID-BPF program. Work that belongs to the user session (the speaker DSP worker, PipeWire,
-`systemctl --user`, steamos-manager's session API) runs in child processes dropped to the Decky
-user.
+HID-BPF program. Work that belongs to the user session (the speaker DSP worker, the FSR 4 worker,
+PipeWire, `systemctl --user`, steamos-manager's session API) runs in child processes dropped to the
+Decky user.
 
 Paths outside the plugin directory and `~/homebrew/{settings,data,logs}/Ally Companion` that a
 module may change, each reverted when the plugin is removed:
 
 | Module | Path |
 |---|---|
-| gyro | `/etc/inputplumber/devices.d/50-rog_xbox_ally.yaml`, one line in `~/.local/share/Steam/steam_dev.cfg` |
+| gyro | `/etc/inputplumber/devices.d/50-rog_xbox_ally.yaml` (or `50-rog_ally_x.yaml`), one line in `~/.local/share/Steam/steam_dev.cfg` |
 | gamepad layout | nothing: it changes Steam's UI in memory only. The shim files of 0.5.x (`~/.local/lib/ally-companion/`, `~/.config/systemd/user/steam-launcher.service.d/zz-ally-companion-gamepad-layout.conf`, `~/.local/state/ally-companion-allycaps.log`) are removed |
 | audio | `~/.config/systemd/user/ally-companion-dsp.service` |
 | microphone, headphone EQ | `~/.config/systemd/user/ally-companion-mic.service`, `~/.config/systemd/user/ally-companion-hp.service` |
 | backups | `~/Documents/Ally Companion/` (only when a backup is made; not removed) |
-| fsr4 | Per-game `amdxc64.dll`, `amdxcffx64.dll` (hardlinked) and `fsr4injector.gpu` in enabled game folders, plus Steam launch options (`WINEDLLOVERRIDES=amdxc64=n,b`); all placed files are recorded with their SHA-256 and removed only while unchanged via "Restore all games" |
+| fsr4 | Per-game `amdxc64.dll`, `amdxcffx64.dll` (hardlinked) and `fsr4injector.gpu` in enabled game folders, plus Steam launch options (`WINEDLLOVERRIDES=amdxc64=n,b`); all placed files are recorded with their SHA-256 and removed only while unchanged via "Restore all games" or on plugin uninstall |
 | news | `~/Downloads/BIOS-<board>-<version>/` (only when the BIOS download is used; not removed) |
 
-On removal, CPU boost, fan control, vibration strength and Enhanced Vibration go back to the
-firmware defaults, except where another installed plugin drives them: those stay as that plugin
-set them. The charge limit, MCU power saving and the boot sound stay as they were set. The
-rings keep their last colour until the next sleep; from SteamOS 3.9.2 on (Linux 7.2) they are dark
-after that, because the kernel's LED class can no longer hold the colour (the plugin sets the
-colour through the controller and leaves the driver's copy black).
+On removal, CPU boost, fan control, display Vari-Bright, manual PPT/GPU limits, vibration
+strength, Enhanced Vibration, an active "charge to 100 % once" override, and unmodified FSR 4 files
+deployed by this plugin go back to their defaults, except where another installed plugin drives
+them: those stay as that plugin set them. Steam's own charge limit, MCU power saving and the boot
+sound stay as they were set. The rings keep their last colour until the next sleep; from SteamOS
+3.9.2 on (Linux 7.2) they are dark after that, because the kernel's LED class can no longer hold
+the colour (the plugin sets the colour through the controller and leaves the driver's copy black).
 
 ## Root and the user's files
 
@@ -124,6 +125,11 @@ versions can be reinstalled with `install.sh`.
   published SHA-256 nothing is downloaded.
 - Headphone EQ profiles are text files from the AutoEQ repository on GitHub, parsed into filter
   parameters; nothing from them is executed.
+- FSR 4 downloads only the pinned byte range of AMD's official Adrenalin installer over HTTPS
+  after explicit user EULA acceptance, verifying SHA-256 digests of both the compressed payload and
+  the decoded `amdxcffx64.dll` before writing it as the Decky user. The bundled `bin/amdxc64.dll`
+  shim (LGPL-2.1) is built reproducibly from `shim/src/` via `shim/Containerfile` (MinGW-w64) and
+  compile-checked in CI.
 - The prebuilt BPF object in `bin/` comes from Ally Fix and is built from the sources in `bpf/` in
   a container pinned by image digest and Debian snapshot date; it depends on the build host's
   kernel BTF and is rebuilt by hand. Nothing is loaded into Steam's processes (up to 0.5.x a shim

@@ -2,6 +2,7 @@ import { addEventListener, removeEventListener, toaster } from "@decky/api";
 import { openPage } from "./navigation";
 import { useEffect, useState } from "react";
 import { getState, moduleAction, setModuleEnabled, setModuleOptions } from "./backend";
+import { t } from "./strings";
 import type { AudioDetails, ConvertEvent, Fsr4Details, Fsr4Progress, ModuleDetails, ModuleId, ModuleResult, ModuleStatus, ModuleStatuses,
   PluginState, SetupEvent, UpdateInfo } from "./types";
 
@@ -16,10 +17,14 @@ export const store = {
   get: () => cache,
   error: () => error,
   async refresh(): Promise<void> {
+    if (unloaded) return;
     try {
-      cache = await getState();
+      const next = await getState();
+      if (unloaded) return;
+      cache = next;
       error = null;
     } catch (e) {
+      if (unloaded) return;
       error = String(e);
     }
     notify();
@@ -51,7 +56,7 @@ const onAudioProgress = (ev: AudioProgress) => {
   let finished: boolean;
   if (ev.kind === "setup") {
     const { kind: _kind, ...rest } = ev;
-    finished = rest.step === "finished"; // setup steps report done/skipped on the way
+    finished = rest.step === "finished" || rest.status === "error" || rest.status === "cancelled";
     setup.last = rest;
     setup.inProgress = !finished;
   } else {
@@ -68,7 +73,7 @@ const onAudioProgress = (ev: AudioProgress) => {
 const NEWS_KIND: Record<string, string> = { steamos: "SteamOS", bios: "BIOS", firmware: "Firmware", issue: "Known issue" };
 const onNews = (items: { id: string; kind: string; title: string; version?: string }[]) => {
   for (const it of items.slice(0, 3)) {
-    toaster.toast({ title: `Ally Companion: ${NEWS_KIND[it.kind] ?? "News"}`, body: it.title, onClick: () => openPage("news") });
+    toaster.toast({ title: `${t.title}: ${NEWS_KIND[it.kind] ?? "News"}`, body: it.title, onClick: () => openPage("news") });
   }
   void store.refresh();
 };
@@ -84,7 +89,7 @@ const onFsr4Progress = (ev: Fsr4Progress) => {
 
 const onFsr4Session = (ev: { appId: string; verdict: string; reason: string }) => {
   toaster.toast({
-    title: ev.verdict === "ok" ? "Ally Companion: FSR 4 active" : "Ally Companion: FSR 4",
+    title: ev.verdict === "ok" ? `${t.title}: FSR 4 active` : `${t.title}: FSR 4`,
     body: ev.reason,
     onClick: () => openPage("graphics"),
   });
@@ -98,13 +103,14 @@ const onUpdate = (u: UpdateInfo) => {
 };
 
 export function connectEvents(): void {
+  unloaded = false;
   addEventListener<[ModuleStatus]>("module_status", onModule);
   addEventListener<[ModuleStatuses]>("modules", onModules);
   addEventListener<[UpdateInfo]>("update_state", onUpdate);
   addEventListener<[AudioProgress]>("audio_progress", onAudioProgress);
   addEventListener<[Fsr4Progress]>("fsr4_progress", onFsr4Progress);
-  addEventListener<[any]>("fsr4_session", onFsr4Session);
-  addEventListener<[any]>("news_new", onNews);
+  addEventListener<[{ appId: string; verdict: string; reason: string }]>("fsr4_session", onFsr4Session);
+  addEventListener<[{ id: string; kind: string; title: string; version?: string }[]]>("news_new", onNews);
   void store.refresh();
 }
 
@@ -136,8 +142,22 @@ function handle(r: ModuleResult): ModuleResult {
   return r;
 }
 
+async function safeCall(id: string, fn: () => Promise<ModuleResult>): Promise<ModuleResult> {
+  try {
+    return handle(await fn());
+  } catch (e) {
+    const msg = String(e);
+    toaster.toast({ title: t.title, body: msg });
+    const existing = cache?.modules[id as ModuleId];
+    const fallback: ModuleStatus = existing ?? {
+      id, title: id, supported: false, toggle: false, enabled: false, state: "error", message: msg, details: {},
+    };
+    return { ok: false, error: msg, result: null, status: fallback };
+  }
+}
+
 export const mod = {
-  enable: async (id: string, on: boolean) => handle(await setModuleEnabled(id, on)),
-  options: async (id: string, options: Record<string, unknown>) => handle(await setModuleOptions(id, options)),
-  action: async (id: string, action: string, args?: Record<string, unknown>) => handle(await moduleAction(id, action, args)),
+  enable: (id: string, on: boolean) => safeCall(id, () => setModuleEnabled(id, on)),
+  options: (id: string, options: Record<string, unknown>) => safeCall(id, () => setModuleOptions(id, options)),
+  action: (id: string, action: string, args?: Record<string, unknown>) => safeCall(id, () => moduleAction(id, action, args)),
 };

@@ -1,4 +1,4 @@
-import { DialogBody, Field, SidebarNavigation, type SidebarNavigationPage } from "@decky/ui";
+import { ButtonItem, DialogBody, Field, SidebarNavigation, type SidebarNavigationPage } from "@decky/ui";
 import { type ReactNode, useEffect } from "react";
 import { FaBatteryHalf, FaCog, FaDesktop, FaGamepad, FaInfoCircle, FaLightbulb, FaListUl, FaNewspaper, FaVolumeUp } from "react-icons/fa";
 import { ROUTE } from "../navigation";
@@ -16,8 +16,8 @@ import { Profiles } from "./Profiles";
 import { System } from "./System";
 
 /** A page fetches the plugin state when it opens; module details are otherwise only pushed on changes. */
-function Fresh({ children }: { children: ReactNode }) {
-  useEffect(() => void store.refresh(), []);
+function Fresh({ id, children }: { id: string; children: ReactNode }) {
+  useEffect(() => void store.refresh(), [id]);
   return <>{children}</>;
 }
 
@@ -40,14 +40,15 @@ export function Fullscreen() {
     return (
       <div style={{ marginTop: "40px" }}>
         <DialogBody>
-          <Field label={error ? t.backendError : t.title} description={error ?? undefined} />
+          <Field focusable label={error ? t.backendError : t.title} description={error ?? undefined} />
+          {error && <ButtonItem layout="below" onClick={() => void refresh()}>{t.retry}</ButtonItem>}
         </DialogBody>
       </div>
     );
   }
 
   const page = (identifier: string, title: string, icon: ReactNode, content: ReactNode): SidebarNavigationPage =>
-    ({ identifier, title, icon, route: `${ROUTE}/${identifier}`, content: <Fresh>{content}</Fresh> });
+    ({ identifier, title, icon, route: `${ROUTE}/${identifier}`, content: <Fresh key={identifier} id={identifier}>{content}</Fresh> });
 
   // No "separator" entries: with them Steam's SidebarNavigation moves the focus two items per D-pad
   // press and shows the page one behind the focus.

@@ -9,9 +9,14 @@ NAME="Ally Companion"
 export PATH="/opt/homebrew/bin:$PATH"
 pnpm build >/dev/null
 [ -d bin/lv2/lsp-plugins.lv2 ] || scripts/fetch-lsp.sh
-[ -f defaults/converter/dolby_to_pipewire.py ] || scripts/assemble-converter.sh >/dev/null
-rm -rf out/deploy; mkdir -p "out/deploy/$NAME/dist" "out/deploy/$NAME/bin"
+WANT_COMMIT="$(git -C third_party/speaker-tuning-to-easyeffects rev-parse --short HEAD 2>/dev/null || true)"
+HAVE_COMMIT="$(cat defaults/converter/COMMIT 2>/dev/null || true)"
+if [ ! -f defaults/converter/dolby_to_pipewire.py ] || { [ -n "$WANT_COMMIT" ] && [ "$HAVE_COMMIT" != "$WANT_COMMIT" ]; }; then
+  scripts/assemble-converter.sh >/dev/null
+fi
+rm -rf out/deploy; mkdir -p "out/deploy/$NAME/dist" "out/deploy/$NAME/bin" "out/deploy/$NAME/licenses"
 cp plugin.json package.json main.py decky.pyi LICENSE THIRD_PARTY_LICENSES.md README.md minisign.pub "out/deploy/$NAME/"
+cp third_party/licenses/*.txt "out/deploy/$NAME/licenses/"
 cp dist/index.js "out/deploy/$NAME/dist/"
 cp -R py_modules defaults "out/deploy/$NAME/"
 cp bin/ally_ff.bpf.o bin/amdxc64.dll "out/deploy/$NAME/bin/"

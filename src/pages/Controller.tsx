@@ -8,6 +8,7 @@ import { useDebounced } from "../hooks/useDebounced";
 import { restartSteam, withSteamRestart } from "../steamRestart";
 import { mod, useModule } from "../store";
 import { EMULATION_MODES, emulationKind, emulationLabel } from "../emulationModes";
+import { t } from "../strings";
 import type { EmulationDetails, GamepadLayoutDetails, GyroDetails, ModuleStatus, VibrationDetails } from "../types";
 
 const GYRO_MODES = [
@@ -52,14 +53,26 @@ function Vibration({ m }: { m: ModuleStatus<VibrationDetails> }) {
   const game = useModule("profiles")?.details.runningApp ?? null;
   const [left, setLeft] = useState<number>(d.left ?? 50);
   const [right, setRight] = useState<number>(d.right ?? 50);
+  const [testing, setTesting] = useState(false);
   useEffect(() => { setLeft(d.left ?? 50); setRight(d.right ?? 50); }, [d.left, d.right]);
   // one sender per slider: a shared one would drop the left value when the right one follows quickly
   const sendLeft = useDebounced((v: number) => void mod.options("vibration", { left: v }));
   const sendRight = useDebounced((v: number) => void mod.options("vibration", { right: v }));
+  const testMotor = async (side: "both" | "left" | "right", duration_ms: number) => {
+    setTesting(true);
+    try {
+      await mod.action("vibration", "test", { duration_ms, side });
+    } finally {
+      setTesting(false);
+    }
+  };
   const usable = isActive(m);
   const strengthBy = partBlockedBy(m, "strength");
   const triggersBy = partBlockedBy(m, "triggers");
   const strength = usable && !strengthBy;
+  const ovText = d.override
+    ? (d.override[0] === d.override[1] ? `${d.override[0]} %` : `${d.override[0]} % / ${d.override[1]} %`)
+    : "";
   return (
     <DialogControlsSection>
       <DialogControlsSectionHeader>Vibration</DialogControlsSectionHeader>
@@ -68,13 +81,21 @@ function Vibration({ m }: { m: ModuleStatus<VibrationDetails> }) {
           onChange={(on) => void mod.enable("vibration", on)} />
       )}
       {m.enabled && strength && d.override && (
-        <Field focusable label={`${game ? appName(game) : "The running game"} has its own strength (${d.override[0]} %)`}
+        <Field focusable label={`${game ? appName(game) : "The running game"} has its own strength (${ovText})`}
           description="Change it under Game profiles. The sliders below set the strength for everything else." />
       )}
       {m.enabled && strength && (
         <>
           <ToggleField label="Same strength for both grips" checked={!!d.linked}
-            onChange={(on) => void mod.options("vibration", { linked: on })} />
+            onChange={(on) => {
+              if (on) {
+                sendRight.cancel();
+                setRight(left);
+                void mod.options("vibration", { linked: true, left });
+              } else {
+                void mod.options("vibration", { linked: false });
+              }
+            }} />
           <SliderField label={d.linked ? "Strength" : "Left grip"} value={left} min={0} max={100} step={5} showValue valueSuffix=" %"
             onChange={(v) => { setLeft(v); if (d.linked) setRight(v); sendLeft(v); }} />
           {!d.linked && (
@@ -85,15 +106,13 @@ function Vibration({ m }: { m: ModuleStatus<VibrationDetails> }) {
       )}
       {usable && (
         <>
-          <ButtonItem layout="below" onClick={() => void mod.action("vibration", "test", { duration_ms: 500, side: "both" })}>
+          <ButtonItem layout="below" disabled={testing} onClick={() => void testMotor("both", 500)}>
             Test both grips
           </ButtonItem>
-          <ButtonItem layout="inline" label="Left grip motor"
-            onClick={() => void mod.action("vibration", "test", { duration_ms: 450, side: "left" })}>
+          <ButtonItem layout="inline" label="Left grip motor" disabled={testing} onClick={() => void testMotor("left", 450)}>
             Test
           </ButtonItem>
-          <ButtonItem layout="inline" label="Right grip motor"
-            onClick={() => void mod.action("vibration", "test", { duration_ms: 450, side: "right" })}>
+          <ButtonItem layout="inline" label="Right grip motor" disabled={testing} onClick={() => void testMotor("right", 450)}>
             Test
           </ButtonItem>
         </>
@@ -179,8 +198,12 @@ function Layout({ m }: { m: ModuleStatus<GamepadLayoutDetails> }) {
 }
 
 async function repair() {
-  const r = await repairController();
-  toaster.toast({ title: "Ally Companion", body: r.ok ? "Controller reconnected" : `Repair failed: ${r.error}` });
+  try {
+    const r = await repairController();
+    toaster.toast({ title: t.title, body: r.ok ? "Controller reconnected" : `Repair failed: ${r.error}` });
+  } catch (e) {
+    toaster.toast({ title: t.title, body: `Repair failed: ${String(e)}` });
+  }
 }
 
 export function Controller() {
@@ -188,7 +211,16 @@ export function Controller() {
   const vib = useModule("vibration");
   const gyro = useModule("gyro");
   const layout = useModule("gamepad_layout");
-  const pending = [gyro, layout].some((m) => m?.state === "restart_pending");
+  const [repairing, setRepairing] = useState(false);
+  const pending = gyro?.state === "restart_pending";
+  const onRepair = async () => {
+    setRepairing(true);
+    try {
+      await repair();
+    } finally {
+      setRepairing(false);
+    }
+  };
   return (
     <DialogBody>
       {pending && (
@@ -204,8 +236,8 @@ export function Controller() {
       {layout && <Layout m={layout} />}
       <DialogControlsSection>
         <DialogControlsSectionHeader>Repair</DialogControlsSectionHeader>
-        <ButtonItem layout="below" description="Restarts InputPlumber and sends vibration and lighting to the controller again. Use it when the controller hangs after sleep."
-          onClick={() => void repair()}>
+        <ButtonItem layout="below" disabled={repairing} description="Restarts InputPlumber and sends vibration and lighting to the controller again. Use it when the controller hangs after sleep."
+          onClick={() => void onRepair()}>
           Reconnect the controller
         </ButtonItem>
       </DialogControlsSection>

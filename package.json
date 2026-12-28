@@ -1,7 +1,7 @@
 {
   "name": "ally-companion",
-  "version": "0.9.0",
-  "description": "Decky plugin: speaker DSP, hardware fixes, lighting and update news for the ROG Xbox Ally X and ROG Ally X on SteamOS",
+  "version": "1.0.0",
+  "description": "Decky plugin for the ROG Xbox Ally X and ROG Ally X on SteamOS: speaker DSP, FSR 4, TDP/GPU/fan control, controller fixes, 4-zone RGB, game profiles and update news",
   "type": "module",
   "packageManager": "pnpm@11.20.0",
   "scripts": {
@@ -15,7 +15,7 @@
     "type": "git",
     "url": "git+https://github.com/bassobr/Decky-Ally-Companion.git"
   },
-  "keywords": ["decky", "plugin", "rog-ally-x", "xbox-ally-x", "steamos", "inputplumber"],
+  "keywords": ["decky", "plugin", "rog-ally-x", "xbox-ally-x", "steamos", "inputplumber", "fsr4", "tdp", "audio"],
   "author": "bassobr",
   "license": "MIT",
   "bugs": {

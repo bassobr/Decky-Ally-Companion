@@ -29,6 +29,7 @@ async def _uninstall_all() -> None:
 
 def run_cleanup() -> int:
     if cleanup.plugin_present():
+        shutil.rmtree(cleanup.STAGING, ignore_errors=True)
         logger.info("plugin is back; nothing to clean up")
         return 0
     asyncio.run(_uninstall_all())
@@ -39,6 +40,22 @@ def run_cleanup() -> int:
     shutil.rmtree(cleanup.STAGING, ignore_errors=True)
     logger.info("Ally Companion removed: modules reverted, runtime data deleted")
     return 0
+
+
+async def _status_all() -> dict:
+    from .modules import MODULES
+    from .module import Context
+    from .registry import Registry
+
+    reg = Registry(MODULES)
+    s = settings.load(reg.defaults())
+
+    async def emit(event, payload):
+        return None
+
+    reg.bind(s, Context(lambda: None, emit))
+    reg.set_blocked(conflicts.blocked())
+    return await reg.status()
 
 
 def main(argv=None) -> int:
@@ -53,7 +70,7 @@ def main(argv=None) -> int:
     elif a.cmd == "cleanup":
         return run_cleanup()
     else:
-        print(diagnostics.render_text(diagnostics.collect()))
+        print(diagnostics.render_text(diagnostics.collect(asyncio.run(_status_all()))))
     return 0
 
 

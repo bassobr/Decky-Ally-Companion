@@ -111,6 +111,7 @@ class Vibration(Module):
         self._ff: Optional[hidbpf.FfFilter] = None
         self._ff_error = ""
         self._ff_stale = False  # the hid device was re-created; re-attach even if the id repeats
+        self._next_ff_flags: Optional[int] = None
         self._override: Optional[Tuple[int, int]] = None  # per-game strength (profiles module)
 
     # ------------------------------------------------------------- options
@@ -160,6 +161,8 @@ class Vibration(Module):
                 values["right"] = values["left"]
             elif "right" in values:
                 values["left"] = values["right"]
+            elif values.get("linked") is True:
+                values["right"] = clamp(self.cfg.get("left", 50))
         if values:
             self.update_cfg(values)
         return bool(values)
@@ -190,35 +193,38 @@ class Vibration(Module):
 
     def details(self) -> Dict[str, Any]:
         hw = self._read_hw()
+        ff = self._ff
         return {
             "left": clamp(self.cfg.get("left", 50)), "right": clamp(self.cfg.get("right", 50)),
             "linked": bool(self.cfg.get("linked", True)), "override": list(self._override) if self._override else None,
             "enhanced": self.enhanced, "enhancedSupported": device.has_enhanced_vibration(),
             "mirrorTriggers": self.mirror_triggers, "mirrorSupported": device.has_impulse_triggers(),
             "hw": list(hw) if hw else None,
-            "ffFilter": hidbpf.flags_name(self._ff.flags) if self._ff else "off",
+            "ffFilter": hidbpf.flags_name(ff.flags) if ff else "off",
             "ffError": self._ff_error,
         }
 
     async def start(self) -> None:
         await self.reapply_if_enabled()
-        self._resend_enhanced()
+        await self._resend_enhanced_async()
         if self.ctx and self.ctx.uevent:
             self.ctx.uevent.subscribe("hid", self._on_hid_event)
-        self._sync_ff_filter()
+        await self._sync_ff_filter_async()
 
     async def stop(self) -> None:
         if self.ctx and self.ctx.uevent:
             self.ctx.uevent.unsubscribe("hid", self._on_hid_event)
         await cancel_task(self._rebind_task)
         self._rebind_task = None
-        self._close_ff()
+        async with self._lock:
+            await asyncio.to_thread(self._close_ff)
 
     async def release(self, by: str) -> None:
-        self._close_ff()  # the packet filter is this plugin's; intensity and the flag are the MCU's
+        async with self._lock:
+            await asyncio.to_thread(self._close_ff)  # the packet filter is this plugin's; intensity and the flag are the MCU's
 
     async def on_conflicts_changed(self) -> None:
-        self._sync_ff_filter()  # the trigger mirror goes or comes back
+        await self._sync_ff_filter_async()  # the trigger mirror goes or comes back
         await self.reapply_if_enabled()  # the strength, if it became free again
 
     async def on_resume(self, slept_s: float) -> None:
@@ -244,18 +250,18 @@ class Vibration(Module):
         confirmed = await asyncio.to_thread(ally_hid.send_xpad, CMD_SET_ENHANCED, bytes([1 if on else 0]))
         self.update_cfg({"enhanced": bool(on)})
         logger.info("[vibration] enhanced %s%s", "on" if on else "off", "" if confirmed else " (echo unconfirmed)")
-        self._sync_ff_filter()
+        await self._sync_ff_filter_async()
 
     async def set_mirror(self, on: bool) -> None:
         self.check_feature(TRIGGERS)
         if not device.has_impulse_triggers():
             raise RuntimeError("Trigger rumble needs a ROG Xbox Ally X")
         self.update_cfg({"mirror_triggers": bool(on)})
-        self._sync_ff_filter()
+        await self._sync_ff_filter_async()
         if on and self._ff_error:
             error = self._ff_error
             self.update_cfg({"mirror_triggers": False})
-            self._sync_ff_filter()
+            await self._sync_ff_filter_async()
             raise OSError(error)
 
     async def test(self, duration_ms: int = 500, side: str = "both") -> None:
@@ -347,8 +353,22 @@ class Vibration(Module):
         mirror = self.mirror_triggers and not self.blocked_by(TRIGGERS)
         return (hidbpf.FLAG_CLAMP if self.enhanced else 0) | (hidbpf.FLAG_MIRROR if mirror else 0)
 
-    def _sync_ff_filter(self, force: bool = False) -> None:
+    async def _resend_enhanced_async(self) -> None:
+        if not self.enhanced or not self.supported()[0] or self.blocked_by():
+            return
+        await asyncio.to_thread(self._resend_enhanced)
+
+    async def _sync_ff_filter_async(self, force: bool = False) -> None:
         flags = self._ff_flags()
+        async with self._lock:
+            self._next_ff_flags = flags
+            try:
+                await asyncio.to_thread(self._sync_ff_filter, force)
+            finally:
+                self._next_ff_flags = None
+
+    def _sync_ff_filter(self, force: bool = False) -> None:
+        flags = self._ff_flags() if self._next_ff_flags is None else self._next_ff_flags
         hid_id = gamepad_hid_id() if flags else None
         cur = self._ff
         force = force or self._ff_stale
@@ -398,7 +418,7 @@ class Vibration(Module):
             await asyncio.sleep(delay)
             if not self._wants_controller() or self.blocked_by():
                 return
-            self._sync_ff_filter()
+            await self._sync_ff_filter_async()
             strength = self.enabled and not self.blocked_by(STRENGTH)
             if not (strength or self.enhanced):
                 continue

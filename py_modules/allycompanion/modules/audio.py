@@ -60,16 +60,20 @@ class Worker:
     def __init__(self) -> None:
         self.proc: Optional[subprocess.Popen] = None  # the latest call
         self._procs: Set[subprocess.Popen] = set()  # every call still running
+        self._tagged: Dict[str, subprocess.Popen] = {}
         self._lock = threading.Lock()
 
     def run(self, args: List[str], progress: Optional[Callable[[Dict[str, Any]], None]] = None,
             timeout: float = 3600) -> Any:
         cmd = [dsp_paths.SYSTEM_PYTHON, "-m", "allydsp.worker", *args]
+        tag = args[0] if args else None
         with self._lock:
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                     env=worker_env(), cwd=paths.PLUGIN_DIR, **_drop_kwargs())  # type: ignore[arg-type]
             self.proc = proc
             self._procs.add(proc)
+            if tag:
+                self._tagged[tag] = proc
         result: Any = None
         error: Optional[WorkerError] = None
         tail: List[str] = []
@@ -106,15 +110,18 @@ class Worker:
                 self._procs.discard(proc)
                 if self.proc is proc:
                     self.proc = None
+                if tag and self._tagged.get(tag) is proc:
+                    self._tagged.pop(tag, None)
         if error:
             raise error
         if proc.returncode != 0:
             raise WorkerError(f"worker {args[0]} failed (rc={proc.returncode}): {' | '.join(tail[-3:])}")
         return result
 
-    def terminate(self) -> None:
-        """Ask the latest call to stop (the cancel button); the worker exits at once on SIGTERM."""
-        p = self.proc
+    def terminate(self, tag: Optional[str] = None) -> None:
+        """Ask the tagged (or latest) call to stop (the cancel button); the worker exits at once on SIGTERM."""
+        with self._lock:
+            p = self._tagged.get(tag) if tag else self.proc
         if p and p.poll() is None:
             p.terminate()
 
@@ -180,6 +187,8 @@ class Audio(Module):
         return self.setup_running or self.converting
 
     def should_run(self) -> bool:
+        if self.blocked_by():
+            return False
         s = self.dsp()
         return bool(s.get("enabled") and s["setup"].get("done"))
 
@@ -246,8 +255,8 @@ class Audio(Module):
         if await asyncio.to_thread(dsp_settings.migrate_setup):
             logger.info("[audio] setup state moved to setup.json")
         if blocked_by == LEGACY_PLUGIN or not os.path.exists(dsp_paths.SETTINGS_FILE):
-            self._import_legacy_settings()
-        if os.path.isdir(dsp_paths.LEGACY_RUNTIME_DIR) and (not asus_fetch.current_xml() or not convert.venv_ok()):
+            await asyncio.to_thread(self._import_legacy_settings)
+        if os.path.isdir(dsp_paths.LEGACY_RUNTIME_DIR) and (not asus_fetch.current_xml() or not await asyncio.to_thread(convert.venv_ok)):
             try:
                 res = await asyncio.to_thread(self.worker.run, ["import-legacy"])
                 if res and res.get("imported"):
@@ -283,7 +292,7 @@ class Audio(Module):
     async def stop(self) -> None:
         if self.ctx and self.ctx.jack:
             self.ctx.jack.unsubscribe(self._on_jack_switch)
-        self.jack.cancel()
+        await self.jack.stop()
         await asyncio.to_thread(self.worker.stop_all)  # the running setup ends as "cancelled" by itself
         await cancel_task(self.setup_task)
         await cancel_task(self.convert_task)
@@ -320,15 +329,19 @@ class Audio(Module):
     async def set_enabled(self, on: bool) -> None:
         s = self.dsp()
         s["enabled"] = bool(on)
-        self.save_dsp(s)
+        await asyncio.to_thread(self.save_dsp, s)
         self.last_error = ""
         try:
             if on:
                 await asyncio.to_thread(self.worker.run, ["enable"])
+                dsp_runtime.invalidate_cache()
+                hardware.invalidate_dump_cache()
                 await self.jack.poll(self.should_run)  # fresh headphone state before the chain starts
                 await self._apply_current(force_restart=True)
             else:
                 await asyncio.to_thread(self.worker.run, ["disable"])
+                dsp_runtime.invalidate_cache()
+                hardware.invalidate_dump_cache()
         except Exception as e:  # noqa: BLE001
             logger.exception("[audio] switching %s failed", "on" if on else "off")
             self.last_error = str(e)
@@ -343,7 +356,7 @@ class Audio(Module):
         for k in IMPORTED_KEYS:
             if k in data:
                 s[k] = data[k]
-        self.save_dsp(s)
+        await asyncio.to_thread(self.save_dsp, s)
         s = self.dsp()  # as saved: checked
         if not self.setup_done():
             return
@@ -351,9 +364,13 @@ class Audio(Module):
             self._start_reconvert()
         elif s.get("enabled"):
             await asyncio.to_thread(self.worker.run, ["enable"])
+            dsp_runtime.invalidate_cache()
+            hardware.invalidate_dump_cache()
             await self._apply_current(force_restart=True)
         else:
             await asyncio.to_thread(self.worker.run, ["disable"])
+            dsp_runtime.invalidate_cache()
+            hardware.invalidate_dump_cache()
 
     def actions(self):
         return {"run_setup": self.run_setup, "cancel_setup": self.cancel_setup, "set_global": self.set_global,
@@ -393,9 +410,11 @@ class Audio(Module):
         return bytes(out)
 
     async def test_speakers(self, channel: str = "both") -> None:
-        pcm = self._stereo_test_pcm(channel)
+        if channel not in ("both", "left", "right"):
+            raise ValueError(f"unknown speaker test channel {channel!r}")
 
         def _play() -> None:
+            pcm = self._stereo_test_pcm(channel)
             cmd = ["pw-cat", "--playback", "--raw", "--rate", "48000", "--channels", "2", "--format", "s16", "-"]
             try:
                 p = subprocess.run(cmd, input=pcm, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -432,6 +451,8 @@ class Audio(Module):
     async def _apply_current(self, force_restart: bool = False) -> None:
         """Apply the resolved preset; restart the unit only when it changes."""
         async with self._lock:
+            if self.blocked_by():
+                return
             s = self.dsp()
             res = dsp_settings.resolve(s, self.running_app)
             if not convert.preset_available(res["profile"], res["voicing"]):
@@ -449,6 +470,8 @@ class Audio(Module):
             if not want_running:
                 args.append("--no-start")
             await asyncio.to_thread(self.worker.run, args)
+            dsp_runtime.invalidate_cache()
+            hardware.invalidate_dump_cache()
             if not want_running and await asyncio.to_thread(dsp_runtime.is_active):
                 await asyncio.to_thread(dsp_runtime.stop)
             logger.info("[audio] preset %s/%s (%s)", res["profile"], res["voicing"], res["source"])
@@ -459,7 +482,7 @@ class Audio(Module):
             raise ValueError("invalid profile or voicing")
         s = self.dsp()
         s["global"] = {"profile": profile, "voicing": voicing}
-        self.save_dsp(s)
+        await asyncio.to_thread(self.save_dsp, s)
         if self.should_run():
             await self._apply_current()
 
@@ -478,7 +501,7 @@ class Audio(Module):
                 raise ValueError("invalid profile or voicing")
             per[app_id] = {"profile": entry["profile"], "voicing": entry["voicing"],
                            "enabled": bool(entry.get("enabled", True)), "name": str(entry.get("name", ""))[:80]}
-        self.save_dsp(s)
+        await asyncio.to_thread(self.save_dsp, s)
         if self.running_app == app_id and self.should_run():
             await self._apply_current()
 
@@ -494,7 +517,7 @@ class Audio(Module):
         if "preGainDb" in extras:
             new["preGainDb"] = dsp_settings.clamp_pregain(extras["preGainDb"])
         s["extras"] = new
-        self.save_dsp(s)
+        await asyncio.to_thread(self.save_dsp, s)
         if self.setup_running:
             return  # applied when the setup finishes
         if dsp_settings.extras_signature(new) != dsp_settings.extras_signature(old):
@@ -529,6 +552,8 @@ class Audio(Module):
                                   "percent": 0, "index": 0, "total": total}
             try:
                 await asyncio.to_thread(self.worker.run, args, progress)
+                dsp_runtime.invalidate_cache()
+                hardware.invalidate_dump_cache()
                 ev = {"step": "finished", "status": "done", "message": "Setup complete", "percent": 100, "index": total, "total": total}
                 self._lv2 = None
             except WorkerError as e:
@@ -542,7 +567,7 @@ class Audio(Module):
                 self.setup_running = False
                 self.setup_last = ev
                 self._emit_threadsafe({"kind": "setup", **ev})
-            if ev["status"] == "done":
+            if ev["status"] == "done" and not self.blocked_by():
                 if dsp_settings.presets_stale(self.dsp(), convert.converter_version()):
                     self._start_reconvert()
                 elif self.should_run():
@@ -554,7 +579,7 @@ class Audio(Module):
         return {"started": True}
 
     async def cancel_setup(self) -> None:
-        self.worker.terminate()
+        self.worker.terminate("setup")
 
     def _start_reconvert(self) -> None:
         if self.converting:
@@ -586,7 +611,7 @@ class Audio(Module):
                 if self.convert_last.get("status") == "running":
                     self.convert_last = {"percent": 0, "message": "Stopped", "status": "cancelled"}
                 self._emit_threadsafe({"kind": "convert", **self.convert_last})
-            if self.convert_last["status"] == "done" and self.should_run():
+            if self.convert_last["status"] == "done" and not self.blocked_by() and self.should_run():
                 await self._apply_current(force_restart=True)
             await self.notify()
 

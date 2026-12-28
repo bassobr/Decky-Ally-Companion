@@ -31,7 +31,7 @@ typedef struct { UINT hAdapter; UINT Type; void *pPrivateDriverData; UINT Privat
  * chip_external_rev). Lite needs family 150 (AMDGPU_FAMILY_GC_11_5_0) with revision 1..0x3F; family 150 with
  * 0xC0..0xCF gets the full INT8 model instead. */
 static const struct { USHORT device; UINT family, rev; } gpus[] = {
-    { 0x150e, 150, 20 }, /* Strix Point, Legion Go 2: family_id 150, chip_external_rev 20 */
+    { 0x150e, 150, 20 }, /* Strix Point, ROG Xbox Ally X / Legion Go 2: family_id 150, chip_external_rev 20 */
 };
 
 /* FFX checks providers in this order and uses the first supported one. */

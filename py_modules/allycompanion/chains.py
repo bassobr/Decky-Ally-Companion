@@ -5,6 +5,7 @@ everything that touches the user session runs as the Decky user.
 """
 from __future__ import annotations
 
+import json
 import os
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -35,7 +36,7 @@ Slice=session.slice
 
 
 def quote(s: str) -> str:
-    return '"' + str(s).replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return json.dumps(str(s), ensure_ascii=False)
 
 
 class UserChain:

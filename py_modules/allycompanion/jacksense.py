@@ -110,7 +110,8 @@ class JackSense:
             while True:
                 data = os.read(self._fd, EVENT.size * 64)  # type: ignore[arg-type]
                 if not data:
-                    break
+                    self.stop()
+                    return
                 found = parse(data)
                 state = found if found is not None else state
         except BlockingIOError:

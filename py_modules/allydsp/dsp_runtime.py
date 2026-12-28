@@ -47,6 +47,12 @@ def ensure_unit() -> None:
         install_unit()
 
 
+def invalidate_cache() -> None:
+    global _active
+    with _active_lock:
+        _active = (0.0, False)
+
+
 def _remember(value: bool) -> None:
     global _active
     with _active_lock:

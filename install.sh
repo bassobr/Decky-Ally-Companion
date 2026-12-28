@@ -17,7 +17,7 @@ PLUGIN_BASE="$USER_HOME/homebrew/plugins"
 [ -d "$PLUGIN_BASE" ] || { echo "Decky Loader not found at $PLUGIN_BASE. Install it first: https://decky.xyz" >&2; exit 1; }
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 echo "Looking up the latest release..."
-TAG="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/')"
+TAG="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | python3 -E -s -c "import json,sys; print(json.load(sys.stdin).get('tag_name',''))")"
 [ -n "$TAG" ] || { echo "Could not determine the latest release" >&2; exit 1; }
 VERSION="${TAG#v}"; ZIP="ally-companion-$VERSION.zip"; BASE="https://github.com/$REPO/releases/download/$TAG"
 RAW="https://raw.githubusercontent.com/$REPO/$TAG/py_modules/allycompanion"
@@ -41,11 +41,12 @@ ACTUAL="$(sha256sum "$TMP/$ZIP" | cut -d' ' -f1)"
 [ -n "$EXPECTED" ] && [ "$EXPECTED" = "$ACTUAL" ] || { echo "Checksum mismatch for $ZIP" >&2; exit 1; }
 echo "Checksum OK. Extracting..."
 mkdir -p "$TMP/x"
-if command -v bsdtar >/dev/null 2>&1; then bsdtar -xf "$TMP/$ZIP" -C "$TMP/x"; else python3 -c "import sys,zipfile;zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$TMP/$ZIP" "$TMP/x"; fi
+if command -v bsdtar >/dev/null 2>&1; then bsdtar -xf "$TMP/$ZIP" -C "$TMP/x"; else python3 -E -s -c "import sys,zipfile;zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$TMP/$ZIP" "$TMP/x"; fi
 [ -f "$TMP/x/$PLUGIN_NAME/plugin.json" ] || { echo "Unexpected zip layout" >&2; exit 1; }
 cmp -s "$TMP/minisign.pub" "$TMP/x/$PLUGIN_NAME/minisign.pub" || { echo "The release carries a different signing key, aborting." >&2; exit 1; }
 rm -rf "$PLUGIN_BASE/$PLUGIN_NAME"
 mv "$TMP/x/$PLUGIN_NAME" "$PLUGIN_BASE/$PLUGIN_NAME"
 chown -R root:root "$PLUGIN_BASE/$PLUGIN_NAME"
+chmod -R u=rwX,go=rX "$PLUGIN_BASE/$PLUGIN_NAME"
 systemctl restart plugin_loader 2>/dev/null || true
 echo "Installed $PLUGIN_NAME $VERSION. Open the Quick Access menu, Decky tab, Ally Companion."

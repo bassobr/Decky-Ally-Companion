@@ -27,7 +27,9 @@ export function confirm(title: string, description: string, ok: string, cancel =
     };
     showModal(
       <ConfirmModal strTitle={title} strDescription={description} strOKButtonText={ok} strCancelButtonText={cancel}
-        onOK={() => pick(true)} onCancel={() => pick(false)} />,
+        onOK={() => pick(true)} onCancel={() => pick(false)} onEscKeypress={() => pick(false)} />,
+      undefined,
+      { fnOnClose: () => pick(false) },
     );
   });
 }

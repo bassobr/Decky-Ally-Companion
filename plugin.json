@@ -4,8 +4,8 @@
   "flags": ["root"],
   "api_version": 1,
   "publish": {
-    "tags": ["hardware", "audio", "rgb", "rog-ally-x", "xbox-ally-x", "root"],
-    "description": "Speaker DSP, hardware fixes, lighting and update news for the ROG Xbox Ally X and ROG Ally X on SteamOS.",
+    "tags": ["hardware", "audio", "fsr4", "power", "rgb", "rog-ally-x", "xbox-ally-x", "root"],
+    "description": "Armoury Crate SE parity on SteamOS for the ROG Xbox Ally X and ROG Ally X: speaker DSP, FSR 4, TDP/GPU/fan control, controller emulation & fixes, 4-zone RGB, per-game profiles and update news.",
     "image": ""
   }
 }

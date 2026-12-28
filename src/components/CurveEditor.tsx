@@ -1,10 +1,12 @@
 import { ButtonItem, SliderField } from "@decky/ui";
 import { useEffect, useState } from "react";
+import type { FanCurve } from "../types";
 
-export type Curve = { temps: number[]; pwm1: number[]; pwm2: number[] };
+export type Curve = FanCurve;
 
 const pct = (pwm: number) => Math.round((pwm * 100) / 255);
 const pwm = (p: number) => Math.round((p * 255) / 100);
+const toDuty = (c: Curve) => c.pwm1.map((v, i) => pct(Math.max(v, c.pwm2[i])));
 
 /** Eight duty points (both fans) over the curve's temperatures; points never go down with temperature. */
 export function CurveEditor({ curve, applyLabel, description, onApply }: {
@@ -13,8 +15,9 @@ export function CurveEditor({ curve, applyLabel, description, onApply }: {
   description?: string;
   onApply: (curve: Curve) => void;
 }) {
-  const [duty, setDuty] = useState<number[]>([]);
-  useEffect(() => setDuty(curve.pwm1.map((v, i) => pct(Math.max(v, curve.pwm2[i])))), [JSON.stringify(curve)]);
+  const key = JSON.stringify(curve);
+  const [duty, setDuty] = useState<number[]>(() => toDuty(curve));
+  useEffect(() => setDuty(toDuty(curve)), [key]);
   if (duty.length !== curve.temps.length) return null;
   return (
     <>

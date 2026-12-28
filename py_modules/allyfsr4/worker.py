@@ -57,7 +57,8 @@ def cmd_disable(a: Any) -> Any:
 
 
 def cmd_save_launch_options(a: Any) -> Any:
-    install.save_launch_options(a.appid, a.options)
+    opts = a.options_opt if a.options_opt is not None else (a.options or "")
+    install.save_launch_options(a.appid, opts)
     return {"ok": True}
 
 
@@ -65,8 +66,16 @@ def cmd_repair_all(_a: Any) -> Any:
     return install.repair_all(_require_gpu())
 
 
-def cmd_restore_all(_a: Any) -> Any:
-    return install.restore_all()
+def cmd_restore_all(a: Any) -> Any:
+    cur_map = None
+    if getattr(a, "current_options_json", None):
+        try:
+            parsed = json.loads(a.current_options_json)
+            if isinstance(parsed, dict):
+                cur_map = {str(k): str(v) for k, v in parsed.items() if isinstance(v, str)}
+        except ValueError:
+            cur_map = None
+    return install.restore_all(current_options=cur_map)
 
 
 def cmd_import_legacy(a: Any) -> Any:
@@ -143,10 +152,13 @@ def main(argv: Any = None) -> int:
     s.set_defaults(fn=cmd_disable)
     s = sub.add_parser("save-launch-options")
     s.add_argument("appid")
-    s.add_argument("options")
+    s.add_argument("options", nargs="?", default=None)
+    s.add_argument("--options", dest="options_opt", default=None)
     s.set_defaults(fn=cmd_save_launch_options)
     sub.add_parser("repair-all").set_defaults(fn=cmd_repair_all)
-    sub.add_parser("restore-all").set_defaults(fn=cmd_restore_all)
+    s = sub.add_parser("restore-all")
+    s.add_argument("--current-options-json", default="")
+    s.set_defaults(fn=cmd_restore_all)
     s = sub.add_parser("import-legacy")
     s.add_argument("--with-manifest", action="store_true")
     s.set_defaults(fn=cmd_import_legacy)

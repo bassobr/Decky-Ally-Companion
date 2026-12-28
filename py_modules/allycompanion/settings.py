@@ -82,6 +82,6 @@ def load(module_defaults: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def save(s: Dict[str, Any]) -> None:
-    data = (json.dumps(s, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
     with _lock:
+        data = (json.dumps(s, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
         safefs.write_bytes(paths.SETTINGS_FILE, data)

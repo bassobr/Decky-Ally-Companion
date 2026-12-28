@@ -23,7 +23,7 @@ from allyfsr4 import install as fsr4_install
 from allyfsr4 import paths as fsr4_paths
 from allyfsr4.constants import EULA_URL, RECIPE
 
-from .. import paths
+from .. import paths, safefs, userfs
 from ..log import logger
 from ..module import Module, cancel_task, spawn
 from ..util import _drop_kwargs, user_env
@@ -56,16 +56,20 @@ class Worker:
     def __init__(self) -> None:
         self.proc: Optional[subprocess.Popen] = None
         self._procs: Set[subprocess.Popen] = set()
+        self._tagged: Dict[str, subprocess.Popen] = {}
         self._lock = threading.Lock()
 
     def run(self, args: List[str], progress: Optional[Callable[[Dict[str, Any]], None]] = None,
             timeout: float = 2400) -> Any:
         cmd = [fsr4_paths.SYSTEM_PYTHON, "-m", "allyfsr4.worker", *args]
+        tag = args[0] if args else None
         with self._lock:
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                     env=worker_env(), cwd=paths.PLUGIN_DIR, **_drop_kwargs())  # type: ignore[arg-type]
             self.proc = proc
             self._procs.add(proc)
+            if tag:
+                self._tagged[tag] = proc
         result: Any = None
         error: Optional[WorkerError] = None
         tail: List[str] = []
@@ -102,14 +106,17 @@ class Worker:
                 self._procs.discard(proc)
                 if self.proc is proc:
                     self.proc = None
+                if tag and self._tagged.get(tag) is proc:
+                    self._tagged.pop(tag, None)
         if error:
             raise error
         if proc.returncode != 0:
             raise WorkerError(f"worker {args[0]} failed (rc={proc.returncode}): {' | '.join(tail[-3:])}")
         return result
 
-    def terminate(self) -> None:
-        p = self.proc
+    def terminate(self, tag: Optional[str] = None) -> None:
+        with self._lock:
+            p = self._tagged.get(tag) if tag else self.proc
         if p and p.poll() is None:
             p.terminate()
 
@@ -147,6 +154,8 @@ class Fsr4(Module):
         self._games: List[Dict[str, Any]] = []
         self._scanned = False
         self._fetch_task: Optional[asyncio.Task] = None
+        self._scan_task: Optional[asyncio.Task] = None
+        self._session_tasks: Set[asyncio.Task] = set()
         self._fetch_running = False
         self._fetch_last: Optional[Dict[str, Any]] = None
         self._fetch_run_id = 0
@@ -283,22 +292,73 @@ class Fsr4(Module):
     async def start(self) -> None:
         self._loop = asyncio.get_running_loop()
         await self._refresh_state()
-        spawn(self._initial_scan())
+        self._scan_task = asyncio.get_running_loop().create_task(self._initial_scan())
 
     async def _initial_scan(self) -> None:
+        if self.blocked_by():
+            return
         try:
             await self.scan()
-            await self.notify()
+            if not self.blocked_by():
+                await self.notify()
+        except asyncio.CancelledError:
+            raise
         except Exception as e:  # noqa: BLE001
             logger.warning("[fsr4] initial scan failed: %s", e)
 
     async def stop(self) -> None:
+        await cancel_task(self._scan_task)
+        self._scan_task = None
+        for t in list(self._session_tasks):
+            await cancel_task(t)
+        self._session_tasks.clear()
         await asyncio.to_thread(self.worker.stop_all)
         await cancel_task(self._fetch_task)
         self._fetch_task = None
 
     def unload(self) -> None:
         self.worker.terminate_all()
+
+    async def uninstall(self) -> None:
+        """Remove unmodified FSR 4 files placed in game directories before cleanup deletes manifest.json."""
+        if self.blocked_by():
+            return
+        await asyncio.to_thread(self._cleanup_placed_files)
+
+    @staticmethod
+    def _cleanup_placed_files() -> None:
+        manifest = safefs.read_json(fsr4_paths.MANIFEST_PATH, {})
+        if not isinstance(manifest, dict):
+            return
+        removed = 0
+        for appid, entry in manifest.items():
+            if not isinstance(entry, dict):
+                continue
+            target_dir = entry.get("target_dir")
+            files = entry.get("files")
+            if not isinstance(target_dir, str) or not target_dir or not isinstance(files, dict):
+                continue
+            for name, expected_hash in files.items():
+                if not isinstance(name, str) or os.sep in name or "/" in name or name in ("", ".", ".."):
+                    continue
+                fpath = os.path.join(target_dir, name)
+                try:
+                    if expected_hash and safefs.sha256(fpath, 128 << 20) != str(expected_hash).lower():
+                        logger.info("[fsr4] uninstall: keeping modified %s for app %s", name, appid)
+                        continue
+                    userfs.remove(fpath)
+                    removed += 1
+                except FileNotFoundError:
+                    continue
+                except OSError as e:
+                    logger.warning("[fsr4] uninstall: could not remove %s: %s", fpath, e)
+            # Also remove our status file if present
+            try:
+                userfs.remove(os.path.join(target_dir, "fsr4injector.status.json"))
+            except OSError:
+                pass
+        if removed:
+            logger.info("[fsr4] uninstall: removed %d placed FSR 4 file(s)", removed)
 
     async def _refresh_state(self) -> None:
         res = await asyncio.to_thread(self.worker.run, ["state"], None, 60)
@@ -311,16 +371,22 @@ class Fsr4(Module):
         if prev and prev[0] != app_id:
             prev_id, started = prev
             self._running_session = None
-            spawn(self._after_session(prev_id, started))
+            task = asyncio.get_running_loop().create_task(self._after_session(prev_id, started))
+            self._session_tasks.add(task)
+            task.add_done_callback(self._session_tasks.discard)
         if app_id and app_id in self._entries:
             self._running_session = (app_id, time.time())
 
     async def _after_session(self, app_id: str, started: float) -> None:
         await asyncio.sleep(0.6)
+        if self.blocked_by():
+            return
         try:
             res = await asyncio.to_thread(
                 self.worker.run, ["check-session", app_id, "--session-start", str(started)], None, 30
             )
+            if self.blocked_by():
+                return
             await self._refresh_state()
             await self.notify()
             if (
@@ -337,6 +403,8 @@ class Fsr4(Module):
                     "activeModel": res.get("activeModel"),
                     "provider": res.get("provider"),
                 })
+        except asyncio.CancelledError:
+            raise
         except Exception as e:  # noqa: BLE001
             logger.warning("[fsr4] session check failed for %s: %s", app_id, e)
 
@@ -384,7 +452,7 @@ class Fsr4(Module):
         return {"started": True}
 
     async def cancel_fetch(self) -> None:
-        self.worker.terminate()
+        self.worker.terminate("fetch-dll")
 
     async def scan(self) -> Dict[str, Any]:
         async with self._lock:
@@ -416,11 +484,12 @@ class Fsr4(Module):
                 self._games = (res or {}).get("games") or []
                 self._scanned = True
             safe_dir = self._allowed_target_dir(app_id, targetDir)
-            args = ["enable", app_id, safe_dir, "--launch-options", str(launchOptions or "")]
+            args = ["enable", f"--launch-options={launchOptions or ''}"]
             if self.cfg.get("watermark", False):
                 args.append("--watermark")
             if not self.cfg.get("autoLaunchOptions", True):
                 args.append("--unmanaged")
+            args.extend(["--", app_id, safe_dir])
             out = await asyncio.to_thread(self.worker.run, args, None, 120)
             await self._refresh_state()
         return {"launchOptions": (out or {}).get("launchOptions", "")}
@@ -431,7 +500,7 @@ class Fsr4(Module):
             raise ValueError(f"unexpected app id {appId!r}")
         async with self._lock:
             out = await asyncio.to_thread(
-                self.worker.run, ["disable", app_id, "--launch-options", str(launchOptions or "")], None, 60
+                self.worker.run, ["disable", f"--launch-options={launchOptions or ''}", "--", app_id], None, 60
             )
             await self._refresh_state()
         return {"launchOptions": (out or {}).get("launchOptions", ""), "kept": (out or {}).get("kept", [])}
@@ -441,7 +510,9 @@ class Fsr4(Module):
         if not APP_ID.match(app_id):
             raise ValueError(f"unexpected app id {appId!r}")
         async with self._lock:
-            await asyncio.to_thread(self.worker.run, ["save-launch-options", app_id, str(options or "")], None, 30)
+            await asyncio.to_thread(
+                self.worker.run, ["save-launch-options", f"--options={options or ''}", "--", app_id], None, 30
+            )
             await self._refresh_state()
         return {"ok": True}
 
@@ -451,8 +522,14 @@ class Fsr4(Module):
             await self._refresh_state()
         return out or {"repaired": [], "failed": {}}
 
-    async def restore_all(self) -> Dict[str, Any]:
+    async def restore_all(self, currentOptions: Optional[Dict[str, str]] = None) -> Dict[str, Any]:  # noqa: N803
+        args = ["restore-all"]
+        if isinstance(currentOptions, dict) and currentOptions:
+            clean_map = {str(k): str(v) for k, v in currentOptions.items()
+                         if APP_ID.match(str(k)) and isinstance(v, str)}
+            if clean_map:
+                args.append(f"--current-options-json={json.dumps(clean_map)}")
         async with self._lock:
-            out = await asyncio.to_thread(self.worker.run, ["restore-all"], None, 180)
+            out = await asyncio.to_thread(self.worker.run, args, None, 180)
             await self._refresh_state()
         return out or {"restored": {}, "kept": {}}

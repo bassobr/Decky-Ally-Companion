@@ -84,6 +84,13 @@ function findComponent(): ((props: any) => any) | null {
   return typeof hit.value === "function" ? hit.value : hit.value.LegionGoS;
 }
 
+function utf8ToBase64(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
 /** CSS that swaps the diagram, or an error string. */
 function buildCss(): { css?: string; error?: string } {
   const comp = findComponent();
@@ -91,7 +98,7 @@ function buildCss(): { css?: string; error?: string } {
   let svg = "";
   try { svg = renderElement(comp({}), 0); } catch (e) { return { error: `render failed: ${e}` }; }
   if (!svg.startsWith("<svg")) return { error: "component did not render to <svg>" };
-  const uri = "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(svg)));
+  const uri = "data:image/svg+xml;base64," + utf8ToBase64(svg);
   return { css: uri };
 }
 
@@ -139,22 +146,36 @@ function documents(): Document[] {
   return out;
 }
 
+const retryTimers = new Set<number>();
+
+function clearRetryTimers() {
+  for (const id of retryTimers) window.clearTimeout(id);
+  retryTimers.clear();
+}
+
 /** A window created later (desktop mode opens settings in its own): apply once its sheets are in. */
 function applyWhenReady(popup: any, gen: number, attempt = 0) {
   const uri = window.__allyCompanionArtCss;
   if (!uri || gen !== artGeneration) return;
   const doc = popup?.m_popup?.document;
   if (doc && applyToDocument(doc, uri)) return;
-  if (attempt < RETRY_MS.length) window.setTimeout(() => applyWhenReady(popup, gen, attempt + 1), RETRY_MS[attempt]);
+  if (attempt < RETRY_MS.length) {
+    const id = window.setTimeout(() => {
+      retryTimers.delete(id);
+      applyWhenReady(popup, gen, attempt + 1);
+    }, RETRY_MS[attempt]);
+    retryTimers.add(id);
+  }
 }
 
 function unhookPopups() {
+  clearRetryTimers();
   const unreg = window.__allyCompanionArtUnreg;
   if (unreg) {
     try { unreg(); } catch { /* ignore */ }
     window.__allyCompanionArtUnreg = null;
-    window.__allyCompanionArtHooked = false;
   }
+  window.__allyCompanionArtHooked = false;
 }
 
 function hookPopups(gen: number) {

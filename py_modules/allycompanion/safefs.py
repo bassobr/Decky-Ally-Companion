@@ -19,7 +19,7 @@ import os
 import stat
 from typing import Any, List, Optional, Tuple
 
-from . import paths, userfs
+from . import paths, userfs, util
 from .log import logger
 
 MAX_READ = 8 << 20  # settings, configs, lists; larger files are refused
@@ -43,11 +43,7 @@ def below_home(path: str) -> Optional[List[str]]:
 
 def _user() -> Tuple[int, Tuple[int, ...]]:
     st = os.stat(paths.HOME)
-    try:
-        groups = tuple(os.getgrouplist(paths.USER, st.st_gid))
-    except (KeyError, OSError):
-        groups = (st.st_gid,)
-    return st.st_uid, groups
+    return st.st_uid, tuple(util.user_groups(st.st_uid, st.st_gid))
 
 
 def _allowed(st: os.stat_result, bits: Tuple[int, int, int], user: Tuple[int, Tuple[int, ...]]) -> bool:
@@ -172,8 +168,12 @@ def sha256(path: str, limit: int) -> str:
     """SHA-256 of a file below the home, hashed as the user (downloads may sit behind links)."""
     if below_home(path) is None:
         h = hashlib.sha256()
+        total = 0
         with open(path, "rb") as f:
             for chunk in iter(lambda: f.read(1 << 20), b""):
+                total += len(chunk)
+                if total > limit:
+                    raise Refused(errno.EFBIG, f"{path}: larger than {limit} bytes")
                 h.update(chunk)
         return h.hexdigest()
     return userfs.sha256(path, limit)

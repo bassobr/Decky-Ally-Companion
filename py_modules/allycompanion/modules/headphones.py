@@ -260,7 +260,7 @@ class Headphones(Module):
 
     # ------------------------------------------------------------- module interface
     def is_applied(self) -> bool:
-        return bool(self.cfg.get("eq"))
+        return self.enabled and bool(self.cfg.get("eq"))
 
     def refine(self, state: str, message: str, details: Dict[str, Any]) -> Tuple[str, str]:
         if state != "error" and self.enabled and not self.cfg.get("eq"):
@@ -277,8 +277,9 @@ class Headphones(Module):
     async def revert(self) -> None:
         await cancel_task(self._task)
         self._task = None
-        await asyncio.to_thread(self.chain.stop)
-        self._running_on = None
+        async with self._lock:
+            await asyncio.to_thread(self.chain.stop)
+            self._running_on = None
 
     async def start(self) -> None:
         if self.ctx and self.ctx.jack:
@@ -323,28 +324,36 @@ class Headphones(Module):
         return IDLE_S if self.ctx and self.ctx.jack and self.ctx.jack.available else POLL_S
 
     async def _sync(self, force: bool = False) -> None:
-        eq = self.cfg.get("eq")
-        if not eq:
-            if self._running_on is not None or force:
-                await asyncio.to_thread(self.chain.stop)
-                self._running_on = None
-            return
-        dump = await asyncio.to_thread(hardware.pw_dump)
-        sink, run_now = self.target(dump)
-        if not sink or not run_now:
-            if self._running_on is not None or force:
-                await asyncio.to_thread(self.chain.stop)
-                self._running_on = None
-            return
-        text = config(eq, sink)
-        changed = False
-        if force or text != self._conf_text:
-            changed = await asyncio.to_thread(self.chain.write, text)
-            self._conf_text = text
-        if changed or self._running_on != sink or not await asyncio.to_thread(self.chain.is_active, IDLE_S / 2):
-            await asyncio.to_thread(self.chain.start, True)
-            self._running_on = sink
-            logger.info("[headphones] EQ %s on %s", eq.get("name"), sink)
+        notify = False
+        async with self._lock:
+            eq = self.cfg.get("eq")
+            if not eq or not self.enabled:
+                was = self._running_on
+                if was is not None or force:
+                    await asyncio.to_thread(self.chain.stop)
+                    self._running_on = None
+                    notify = was is not None
+            else:
+                dump = await asyncio.to_thread(hardware.pw_dump)
+                sink, run_now = self.target(dump)
+                if not sink or not run_now:
+                    was = self._running_on
+                    if was is not None or force:
+                        await asyncio.to_thread(self.chain.stop)
+                        self._running_on = None
+                        notify = was is not None
+                else:
+                    text = config(eq, sink)
+                    changed = False
+                    if force or text != self._conf_text:
+                        changed = await asyncio.to_thread(self.chain.write, text)
+                        self._conf_text = text
+                    if changed or self._running_on != sink or not await asyncio.to_thread(self.chain.is_active, IDLE_S / 2):
+                        await asyncio.to_thread(self.chain.start, True)
+                        self._running_on = sink
+                        logger.info("[headphones] EQ %s on %s", eq.get("name"), sink)
+                        notify = True
+        if notify:
             await self.notify()
 
     async def _watch(self) -> None:
@@ -394,15 +403,18 @@ class Headphones(Module):
             await self._sync(force=True)
 
     async def clear(self) -> None:
-        self.update_cfg({"eq": None})
-        await asyncio.to_thread(self.chain.stop)
-        self._running_on = None
-
-    async def set_output(self, output: str) -> None:
-        self.update_cfg({"output": clean_output(output)})
-        if self.enabled:
+        async with self._lock:
+            self.update_cfg({"eq": None})
             await asyncio.to_thread(self.chain.stop)
             self._running_on = None
+
+    async def set_output(self, output: str) -> None:
+        async with self._lock:
+            self.update_cfg({"output": clean_output(output)})
+            if self.enabled:
+                await asyncio.to_thread(self.chain.stop)
+                self._running_on = None
+        if self.enabled:
             await self._sync(force=True)
             self.kick()
 

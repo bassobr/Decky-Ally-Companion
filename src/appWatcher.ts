@@ -28,10 +28,13 @@ export function appName(appId: string | null): string {
 function report(appId: string | null) {
   if (appId === lastReported) return;
   lastReported = appId;
-  onRunningAppChanged(appId).catch(() => undefined);
+  onRunningAppChanged(appId).catch(() => {
+    if (lastReported === appId) lastReported = undefined;
+  });
 }
 
 export function startAppWatcher(): void {
+  stopAppWatcher();
   report(currentAppId());
   try {
     const reg = (globalThis as any).SteamClient?.GameSessions?.RegisterForAppLifetimeNotifications?.(
@@ -40,8 +43,8 @@ export function startAppWatcher(): void {
           window.clearTimeout(endTimer);
           endTimer = null;
         }
-        if (e?.bRunning) report(String(e.unAppID));
-        else endTimer = window.setTimeout(() => { endTimer = null; report(currentAppId()); }, 800);
+        if (e?.bRunning && typeof e.unAppID === "number" && e.unAppID > 0) report(String(e.unAppID));
+        else if (!e?.bRunning) endTimer = window.setTimeout(() => { endTimer = null; report(currentAppId()); }, 800);
       },
     );
     unregister = reg?.unregister ? () => reg.unregister() : null;

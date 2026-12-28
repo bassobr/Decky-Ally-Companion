@@ -5,7 +5,7 @@ import json
 import os
 from typing import Any, Dict, Optional
 
-from . import device, paths
+from . import conflicts, device, live, paths
 from .util import read_json, run
 
 
@@ -30,6 +30,8 @@ def collect(modules: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         "plugin": {"version": plugin_version(), "dir": paths.PLUGIN_DIR, "euid": os.geteuid()},
         "device": device.info(),
         "stack": device.stack(),
+        "conflicts": {"active": conflicts.active_plugins(), "blocked": conflicts.blocked()},
+        "live": live.snapshot(),
         "userSession": user_session(),
         "modules": modules or {},
     }

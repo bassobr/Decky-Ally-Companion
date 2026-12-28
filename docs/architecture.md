@@ -1,7 +1,8 @@
 # Architecture
 
 Ally Companion is a Decky Loader plugin with a Python backend (`py_modules/allycompanion`, plus the
-speaker DSP in `py_modules/allydsp`) and a React frontend (`src/`). It does for SteamOS what
+speaker DSP worker in `py_modules/allydsp` and the FSR 4 user-space worker in `py_modules/allyfsr4`)
+and a React frontend (`src/`). It does for SteamOS what
 Handheld Daemon does elsewhere, but it does not emulate a controller itself: InputPlumber does that on
 SteamOS (and on Bazzite since Bazzite 44), and steamos-manager does power management. The plugin
 builds on those two services and on the ASUS kernel drivers; its controller emulation only picks
@@ -10,8 +11,8 @@ InputPlumber's target device.
 ```
 Decky Loader ── backend "Ally Companion" (root, flag "root")
                  ├─ registry     modules, other plugins (conflicts.py), lifecycle fan-out
-                 ├─ modules      audio, emulation, vibration, gyro, gamepad_layout, cpu_boost, fan, battery,
-                 │               lighting, profiles, news
+                 ├─ modules      audio, mic, headphones, display, fsr4, emulation, vibration, gyro,
+                 │               gamepad_layout, power, cpu_boost, fan, battery, lighting, profiles, news
                  ├─ resume       suspend detection (CLOCK_BOOTTIME − CLOCK_MONOTONIC)
                  ├─ uevent       netlink kobject uevents (charger, hid re-enumeration)
                  ├─ jacksense    headphone jack switch events (SW_HEADPHONE_INSERT) instead of polling
@@ -26,9 +27,10 @@ Decky Loader ── backend "Ally Companion" (root, flag "root")
                  ├─ cleanup      deferred uninstall (transient systemd timer)
                  └─ updater      GitHub Releases + minisign, installation through Decky
  allydsp.worker (as the user) ── setup, conversion, presets, systemd user unit of the DSP
-Frontend ── Quick Access panel: status, sound preset for the running game, light brightness
-         ── route /ally-companion/<page>: SidebarNavigation (Overview, Audio, Controller, Lighting,
-            Power & battery, Game profiles, News, System)
+ allyfsr4.worker (as the user) ── GPU probe, AMD DLL range download, game scan, hardlink deploy & rollback
+Frontend ── Quick Access panel: status, operating mode, controller type, sound preset, brightness
+         ── route /ally-companion/<page>: SidebarNavigation (Overview, Audio, Graphics, Controller,
+            Lighting, Power & battery, Game profiles, News, System)
          ── layoutPatch.ts / controllerArt.ts: the gamepad layout module's work in Steam's UI
          ── appWatcher.ts: reports the running game (per-game presets and profiles)
          ── settingsEntry.tsx: an entry in Steam's own settings menu (route patch on /settings)
@@ -51,11 +53,13 @@ named `actions()` the UI calls through `module_action`. `details()` and `is_appl
 worker thread; `on_resume` and `on_app_changed` run for all modules at once, so the fan's settling
 time after resume does not hold up the lighting. The frontend talks to all
 modules through four calls: `get_state`, `set_module_enabled`, `set_module_options`,
-`module_action`; the backend pushes `module_status`, `modules` and `audio_progress` events.
+`module_action`; the backend pushes `module_status`, `modules`, `audio_progress`, `fsr4_progress`,
+`fsr4_session`, `update_state` and `news` events.
 
 | Module | Source | Touches |
 |---|---|---|
 | audio | Ally DSP | `~/homebrew/data/Ally Companion/audio` (`settings.json` written by the backend, `setup.json` by the worker), `~/.config/systemd/user/ally-companion-dsp.service` |
+| display | new | `/sys/class/drm/card*-eDP-*/amdgpu/panel_power_savings` (AMD Vari-Bright levels 0–4, optional AC/battery split; detects `EBUSY` compositor lock on Linux 7.2+) |
 | fsr4 | FSR4 Injector (v1.4.0 / LGPL shim) | `~/homebrew/data/Ally Companion/fsr4/` (`amdxcffx64.dll` downloaded from AMD as the user, `manifest.json`), per-game `amdxc64.dll` + hardlinked `amdxcffx64.dll` + `fsr4injector.gpu` (SHA-256 tracked) and Steam launch options via `SteamClient.Apps` |
 | mic | new | `audio/mic.conf`, `ally-companion-mic.service`: RNNoise (NoiseTorch's `nt-filter` LADSPA build that SteamOS ships) in its own PipeWire process; the cleaned source has session priority 2500, above Valve's loopback source (2010), so it becomes the default |
 | headphones | new | `audio/hp.conf`, `ally-companion-hp.service`: AutoEQ ParametricEQ as built-in biquads (bounded, preamp so the summed response stays at or below 0 dB), smart filter on the headphone sink; runs only while the headphone route (wired) or the chosen sink (Bluetooth, USB) is in use |
@@ -63,11 +67,12 @@ modules through four calls: `get_state`, `set_module_enabled`, `set_module_optio
 | vibration | Ally Fix | MCU `5A D1 06` / `5A D1 1F`, `vibration_intensity`, HID-BPF on the gamepad interface |
 | gyro | Ally Fix | `/etc/inputplumber/devices.d/50-rog_xbox_ally.yaml`, Steam's `steam_dev.cfg` (complex mode) |
 | gamepad_layout | Ally Fix | Steam's UI in memory (`src/layoutPatch.ts`: button table, controller store); removes the 0.5.x shim files (`~/.local/lib/ally-companion/`, drop-in `zz-ally-companion-gamepad-layout.conf` of steam-launcher.service) |
+| power | new | steamos-manager `PerformanceProfile1` (AC/battery automatic switching), `GpuPerformanceLevel1` (level & manual clock), asus-armoury `ppt_pl1_spl`/`ppt_pl2_sppt`/`ppt_pl3_fppt` (monotonic write order, Turbo toggle, global & per-game overrides) |
 | cpu_boost | Ally Fix | `cpufreq/boost`, `scaling_max_freq` of every policy; when boost goes back on, the `cur_state` of every ACPI `Processor` cooling device is written again (see SteamOS 3.9.2) |
-| fan | Ally Fix + new | `asus_custom_fan_curve` hwmon (`pwm*_enable`, auto points); from 85 °C on never below the factory curve of the active profile, read from the EC with `pwm_enable=3` |
+| fan | Ally Fix + new | `asus_custom_fan_curve` hwmon (`pwm*_enable`, auto points); sleep curve pinning on SteamOS < 3.9.2, global custom curves per profile on all SteamOS versions; from 85 °C on never below the factory curve of the active profile, read from the EC with `pwm_enable=3` |
 | battery | new | steamos-manager `BatteryChargeLimit1` (read; written only for "charge to 100 % once", the limit itself is Steam's setting), asus-armoury `mcu_powersave`, `boot_sound` |
-| lighting | new | `ally:rgb:joystick_rings` LED class, MCU `5A B3/B4/B5/BA` effects |
-| profiles | new | overrides of controller emulation, lighting, vibration, CPU boost and fan while a game runs; the performance profile through steamos-manager (Steam keeps one global platform profile; the one at game start is restored) |
+| lighting | new | `ally:rgb:joystick_rings` LED class (`sleep_animation`, `multi_intensity`), MCU `5A B3/B4/B5/BA` effects & `5A D1 08 0C` 4-zone RGB, battery dim/off |
+| profiles | new | overrides of controller emulation, lighting, vibration, performance profile (steamos-manager), manual PPT & GPU clock (`power`), CPU boost and fan while a game runs; unified editor with inline speaker preset and one-click capture |
 | news | new | Steam news API, ASUS support API, `news/known-issues.json` of this repository |
 
 ## Controller emulation
@@ -159,11 +164,11 @@ publishes its output as a higher-priority source instead.
 ## Other plugins
 
 Ally Companion never writes over another plugin. `conflicts.py` lists the Decky plugins that drive
-the same hardware (from their sources: the predecessors, ORIGAMI, Handheld Daemon, Ally Center,
-SimpleDeckyTDP, PowerControl, HueSync and the single-purpose Ally plugins) and what they cover: a
-whole module (`fan`) or a part of one (`battery.charge_limit`, `battery.mcu_powersave`,
-`vibration.strength`, `vibration.triggers`, `profiles.performance`). A plugin is recognised by the
-name in its `plugin.json`, whatever its folder is called.
+the same hardware (from their sources: the predecessors, FSR4 Injector, ORIGAMI, Handheld Daemon,
+Ally Center, SimpleDeckyTDP, PowerControl, HueSync and the single-purpose Ally plugins) and what
+they cover: a whole module (`fan`, `power`, `fsr4`) or a part of one (`battery.charge_limit`,
+`battery.mcu_powersave`, `vibration.strength`, `vibration.triggers`, `profiles.performance`). A
+plugin is recognised by the name in its `plugin.json`, whatever its folder is called.
 
 While such a plugin is installed, enabled in Decky or not, the feature stays with it: no apply, no
 re-send after resume or charger events, no revert, also not when Ally Companion is uninstalled; the
@@ -291,6 +296,7 @@ next section says.
 | hid_asus_ally (config interface `0003:0B05:1B4C.*`) | `btn_*/{remap,macro_remap,turbo}`, `axis_xy_*/{deadzone,anti_deadzone,curve_*}`, `axis_z_*/deadzone`, `gamepad_mode`, `vibration_intensity`, `mcu_version`, `apply_all`, `reset_btn_mapping` | `mcu_version` reads 0; deadzone store accepts 0..64; response curve apply is broken in the driver |
 | LED | `/sys/class/leds/ally:rgb:joystick_rings/`: `brightness` (0–255), `multi_index` = 4 × rgb, `multi_intensity` (packed 0xRRGGBB), `sleep_animation` | the driver restores colours after resume |
 | asus-armoury | `ppt_pl1_spl` (7–35), `ppt_pl2_sppt`, `ppt_pl3_fppt`, `mcu_powersave`, `charge_mode`, `boot_sound`, `pending_reboot` | `charge_mode` reads 10 although `possible_values` is 0;1;2 |
+| DRM (`amdgpu`) | `card*-eDP-*/amdgpu/panel_power_savings`, `card*/device/mem_info_{vram,gtt}_{total,used}` | Vari-Bright (returns `EBUSY` when Gamescope holds ABM `off`), live VRAM/GTT telemetry |
 | Fans | hwmon `asus_custom_fan_curve`: `pwm{1,2}_auto_point{1..8}_{pwm,temp}`, `pwm*_enable` | the profile comes from `throttle_thermal_policy` |
 | Platform | `/sys/firmware/acpi/platform_profile` | Steam switches it |
 | SteamOS channel | `steamos-select-branch -c` (`rel`, `beta`, `preview`, `bc`, `pc`, `main`) | |
@@ -327,9 +333,10 @@ lilv 0.28, InputPlumber 0.78.0, steamos-manager 26.4.1. What changed for the plu
 
 | Path | Content |
 |---|---|
-| `~/homebrew/plugins/Ally Companion/` | plugin code, `bin/` (BPF object, LV2 bundle), `defaults/` (converter, unit template) |
+| `~/homebrew/plugins/Ally Companion/` | plugin code, `bin/` (BPF object, LV2 bundle, `amdxc64.dll` shim), `defaults/` (converter, unit template), `licenses/` |
 | `~/homebrew/settings/Ally Companion/settings.json` | `update`, `migrated` and one section per module under `modules` |
 | `~/homebrew/data/Ally Companion/audio/` | DSP settings, tuning XML, venv, presets, active preset (user-owned) |
+| `~/homebrew/data/Ally Companion/fsr4/` | AMD `amdxcffx64.dll`, `manifest.json` (user-owned) |
 | `~/homebrew/logs/Ally Companion/` | backend log, `diagnostics.txt` |
 
 ## Updates and uninstall
@@ -342,6 +349,7 @@ the hash to Decky's `utilities/install_plugin`. Decky uninstalls the old version
 a zip; checked beforehand, a bad download never removes the plugin.
 
 Decky calls `_uninstall` also while it replaces the plugin during an update. So `_uninstall` copies
-both Python packages to `/run/ally-companion-cleanup` (root, 0700) and starts the transient timer
-`ally-companion-cleanup` (60 s); `cli cleanup` then reverts every module, but only if `plugin.json`
-is still gone, and deletes the data directory. A starting backend stops the timer.
+all three Python packages (`allycompanion`, `allydsp`, `allyfsr4`) to `/run/ally-companion-cleanup`
+(root, 0700) and starts the transient timer `ally-companion-cleanup` (60 s); `cli cleanup` then
+reverts every module, but only if `plugin.json` is still gone, and deletes the data directory. A
+starting backend stops the timer.

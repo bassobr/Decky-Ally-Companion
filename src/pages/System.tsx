@@ -1,6 +1,6 @@
 import { ButtonItem, DialogBody, DialogControlsSection, DialogControlsSectionHeader, Field, Navigation } from "@decky/ui";
 import { toaster } from "@decky/api";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { backupSettings, checkForUpdate, getDiagnostics, installUpdate, listBackups, restoreBackup } from "../backend";
 import { confirm } from "../steamRestart";
 import { FocusStop } from "../components/FocusStop";
@@ -19,8 +19,17 @@ function blocks(text: string): string[] {
 
 function Backups({ run, busy }: { run: (fn: () => Promise<unknown>) => Promise<void>; busy: boolean }) {
   const [list, setList] = useState<{ dir: string; backups: { name: string }[] } | null>(null);
-  const load = async () => setList(await listBackups());
-  useEffect(() => void load(), []);
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
+  const load = async () => {
+    try {
+      const next = await listBackups();
+      if (mounted.current) setList(next);
+    } catch (e) {
+      if (mounted.current) toaster.toast({ title: t.title, body: `Could not list backups: ${String(e)}` });
+    }
+  };
+  useEffect(() => { void load(); }, []);
   const label = (name: string) => name.replace(/^ally-companion-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\.json$/, "$1-$2-$3 $4:$5:$6");
   const restore = async (name: string) => {
     if (!(await confirm("Restore settings", `Replace all settings with the backup from ${label(name)}?`, "Restore"))) return;
@@ -52,6 +61,8 @@ function Backups({ run, busy }: { run: (fn: () => Promise<unknown>) => Promise<v
 export function System({ state, refresh }: { state: PluginState; refresh: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<string | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
   const u = state.update;
 
   const run = async (fn: () => Promise<unknown>) => {
@@ -61,7 +72,7 @@ export function System({ state, refresh }: { state: PluginState; refresh: () => 
     } catch (e) {
       toaster.toast({ title: t.title, body: String(e) });
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   };
 
@@ -88,7 +99,10 @@ export function System({ state, refresh }: { state: PluginState; refresh: () => 
       <DialogControlsSection>
         <DialogControlsSectionHeader>{t.diagnostics}</DialogControlsSectionHeader>
         <ButtonItem layout="below" disabled={busy} description={report ? t.reportSaved : undefined}
-          onClick={() => void run(async () => setReport((await getDiagnostics()).text))}>
+          onClick={() => void run(async () => {
+            const r = await getDiagnostics();
+            if (mounted.current) setReport(r.text);
+          })}>
           {t.createReport}
         </ButtonItem>
         {report && blocks(report).map((b, i) => (

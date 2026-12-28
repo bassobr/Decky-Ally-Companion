@@ -4,7 +4,10 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 CC=${CC:-x86_64-w64-mingw32-gcc}
-command -v "$CC" >/dev/null || CC=gcc
+if ! command -v "$CC" >/dev/null 2>&1; then
+    echo "error: $CC not found. Install mingw-w64 or build inside shim/Containerfile." >&2
+    exit 1
+fi
 CFLAGS="-O2 -Wall -Wextra -Wno-unused-parameter -Wno-cast-function-type -std=gnu11 ${CFLAGS_EXTRA:-}"
 mkdir -p build
 

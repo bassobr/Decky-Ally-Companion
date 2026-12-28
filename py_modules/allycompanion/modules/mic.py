@@ -109,20 +109,26 @@ class Mic(Module):
         return self.chain.is_active(STATUS_AGE_S)
 
     async def apply(self) -> None:
-        sources = await asyncio.to_thread(chains.nodes, "Audio/Source")
-        target = internal_mic(sources)
-        if not target:
-            raise RuntimeError("internal microphone not found in PipeWire")
-        self._target = target
-        changed = await asyncio.to_thread(self.chain.write, config(target, clean_vad(self.cfg.get("vad"))))
-        await asyncio.to_thread(lambda: self.chain.start(changed and self.chain.is_active()))
-        logger.info("[mic] noise suppression on %s", target)
+        async with self._lock:
+            sources = await asyncio.to_thread(chains.nodes, "Audio/Source")
+            target = internal_mic(sources)
+            if not target:
+                raise RuntimeError("internal microphone not found in PipeWire")
+            self._target = target
+            changed = await asyncio.to_thread(self.chain.write, config(target, clean_vad(self.cfg.get("vad"))))
+            await asyncio.to_thread(lambda: self.chain.start(changed and self.chain.is_active()))
+            logger.info("[mic] noise suppression on %s", target)
 
     async def revert(self) -> None:
-        await asyncio.to_thread(self.chain.stop)
+        async with self._lock:
+            await asyncio.to_thread(self.chain.stop)
+
+    async def on_resume(self, slept_s: float) -> None:
+        await self.reapply_if_enabled()
 
     async def uninstall(self) -> None:
-        await asyncio.to_thread(self.chain.remove)
+        async with self._lock:
+            await asyncio.to_thread(self.chain.remove)
 
     def details(self) -> Dict[str, Any]:
         return {"vad": self.cfg.get("vad", 50.0), "target": self._target, "active": self.chain.is_active(STATUS_AGE_S),

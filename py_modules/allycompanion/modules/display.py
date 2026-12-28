@@ -61,6 +61,7 @@ class Display(Module):
     def __init__(self) -> None:
         super().__init__()
         self._last_ac: Optional[bool] = None
+        self._locked: bool = False
 
     def normalize(self, cfg: Dict[str, Any]) -> None:
         cfg["variBright"] = clamp_level(cfg.get("variBright"), 0)
@@ -121,13 +122,18 @@ class Display(Module):
             self._last_ac = ac
             level = self.target_level(ac)
             cur = await asyncio.to_thread(sysfs.read_int, path)
-            if cur != level:
-                try:
+            try:
+                if cur != level or self._locked:
                     await asyncio.to_thread(sysfs.write_str, path, str(level))
-                except OSError as e:
-                    if e.errno == errno.EBUSY:
-                        raise RuntimeError(EBUSY_REASON) from e
-                    raise
+                self._locked = False
+            except OSError as e:
+                if e.errno == errno.EBUSY:
+                    self._locked = True
+                    self.last_error = ""
+                    logger.info("[display] Vari-Bright skipped: %s", EBUSY_REASON)
+                    return
+                raise
+            if cur != level:
                 logger.info("[display] Vari-Bright level -> %d (%s)", level, "AC" if ac else "battery" if ac is False else "fixed")
 
     async def revert(self) -> None:
@@ -141,8 +147,10 @@ class Display(Module):
             if cur != 0:
                 try:
                     await asyncio.to_thread(sysfs.write_str, path, "0")
+                    self._locked = False
                 except OSError as e:
                     if e.errno == errno.EBUSY:
+                        self._locked = True
                         logger.info("[display] Vari-Bright revert skipped: %s", EBUSY_REASON)
                         return
                     raise
@@ -151,11 +159,10 @@ class Display(Module):
     def details(self) -> Dict[str, Any]:
         path = panel_power_path()
         ac = sysfs.on_ac()
-        locked = probe_panel_power_locked(path)
         return {
             "variBrightSupported": path is not None,
-            "variBrightLocked": locked,
-            "variBrightReason": EBUSY_REASON if locked else "",
+            "variBrightLocked": self._locked,
+            "variBrightReason": EBUSY_REASON if self._locked else "",
             "variBrightCurrent": sysfs.read_int(path) if path else None,
             "variBrightTarget": self.target_level(ac),
             "variBright": self.cfg.get("variBright", 0),
@@ -167,6 +174,10 @@ class Display(Module):
         }
 
     async def start(self) -> None:
+        if not self.blocked_by():
+            path = panel_power_path()
+            if path is not None:
+                self._locked = await asyncio.to_thread(probe_panel_power_locked, path)
         await self.reapply_if_enabled()
         if self.ctx and self.ctx.uevent:
             self.ctx.uevent.subscribe("power_supply", self._on_power)
@@ -182,7 +193,7 @@ class Display(Module):
         if not self.enabled or not self.cfg.get("splitAcBattery") or self.blocked_by():
             return
         ac = await asyncio.to_thread(sysfs.on_ac)
-        if ac == self._last_ac:
+        if ac is None or ac == self._last_ac:
             return
         await self.reapply_if_enabled()
         await self.notify()

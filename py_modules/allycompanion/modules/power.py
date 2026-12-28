@@ -235,10 +235,11 @@ class Power(Module):
             if k in opts and isinstance(opts[k], bool) and opts[k] != self.cfg.get(k):
                 self.cfg[k] = opts[k]
                 changed = True
-        if opts.get("manualPpt") is True and self.cfg.get("turbo"):
-            self.cfg["turbo"] = False
-            changed = True
-        if opts.get("turbo") is True and self.cfg.get("manualPpt"):
+        if opts.get("manualPpt") is True:
+            if self.cfg.get("turbo"):
+                self.cfg["turbo"] = False
+                changed = True
+        elif opts.get("turbo") is True and self.cfg.get("manualPpt"):
             self.cfg["manualPpt"] = False
             changed = True
         for k in ("acProfile", "batteryProfile"):
@@ -326,6 +327,8 @@ class Power(Module):
                     bounds: Optional[Dict[str, Dict[str, Optional[int]]]] = None) -> Optional[Dict[str, int]]:
         if "ppt" in self._override:
             return dict(self._override["ppt"])
+        if self._game_owns_profile():
+            return None  # a running game's performance profile must not be overwritten by global PPT/Turbo
         if self.cfg.get("turbo"):
             return self._turbo_ppt(bounds)
         if not self.cfg.get("manualPpt"):
@@ -368,6 +371,8 @@ class Power(Module):
         self.check_feature()
         if mode not in OPERATING_MODES:
             raise ValueError(f"unknown operating mode {mode!r}")
+        if mode in ("turbo", "custom") and not ppt_supported():
+            raise RuntimeError("manual PPT (asus-armoury) is not available on this device")
         async with self._lock:
             bounds = await asyncio.to_thread(ppt_bounds)
             profile_map = {"silent": "low-power", "balanced": "balanced", "performance": "performance",
@@ -375,13 +380,16 @@ class Power(Module):
             target_profile = profile_map[mode]
             if not self._profiles:
                 self._profiles = await asyncio.to_thread(available_profiles)
+            if self._profiles and target_profile not in self._profiles:
+                raise RuntimeError(f"performance profile {target_profile!r} is not available on this device")
+            if not self._profiles:
+                raise RuntimeError("steamos-manager performance profiles are unavailable")
             profile_changed = False
-            if target_profile in self._profiles:
-                cur = await asyncio.to_thread(get_perf_profile)
-                if cur != target_profile:
-                    await asyncio.to_thread(set_perf_profile, target_profile)
-                    profile_changed = True
-                    await asyncio.sleep(PROFILE_SETTLE_S)
+            cur = await asyncio.to_thread(get_perf_profile)
+            if cur != target_profile:
+                await asyncio.to_thread(set_perf_profile, target_profile)
+                profile_changed = True
+                await asyncio.sleep(PROFILE_SETTLE_S)
             was_custom_or_turbo = bool(self.cfg.get("manualPpt") or self.cfg.get("turbo"))
             if mode in ("silent", "balanced", "performance"):
                 self.update_cfg({"manualPpt": False, "turbo": False})
@@ -391,13 +399,13 @@ class Power(Module):
             elif mode == "turbo":
                 self.update_cfg({"turbo": True, "manualPpt": False})
                 turbo_ppt = self._turbo_ppt(bounds)
-                if ppt_supported() and "ppt" not in self._override:
+                if "ppt" not in self._override:
                     await asyncio.to_thread(write_ppt, turbo_ppt)
                     logger.info("[power] operating mode -> turbo (%s)", turbo_ppt)
             elif mode == "custom":
                 self.update_cfg({"turbo": False, "manualPpt": True})
                 ppt = self.desired_ppt(bounds=bounds)
-                if ppt and ppt_supported():
+                if ppt:
                     await asyncio.to_thread(write_ppt, ppt)
                     logger.info("[power] operating mode -> custom (%s)", ppt)
 
@@ -513,6 +521,11 @@ class Power(Module):
         }
 
     async def start(self) -> None:
+        ginfo = await asyncio.to_thread(gpu_info)
+        self._gpu_bounds = (ginfo["clockMinMHz"], ginfo["clockMaxMHz"])
+        clamped = _clamp_int(self.cfg.get("gpuClockMHz"), self._gpu_bounds[0], self._gpu_bounds[1], 1600)
+        if clamped != self.cfg.get("gpuClockMHz"):
+            self.update_cfg({"gpuClockMHz": clamped})
         if self.cfg.get("autoProfile") or self.cfg.get("manualPpt") or self.cfg.get("turbo") or self.cfg.get("gpuControl"):
             await self.reapply_if_enabled(force=True)
         if self.ctx and self.ctx.uevent:

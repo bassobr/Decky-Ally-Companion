@@ -356,8 +356,15 @@ class Emulation(Module):
         await cancel_task(self._quick)
         self._watch = self._after = self._quick = None
 
+    def reset_recovery(self) -> None:
+        """Reset dead-target recovery budget after a manual Reconnect."""
+        self._restarts.clear()
+        self._replacements.clear()
+        self._gave_up = False
+
     async def on_resume(self, slept_s: float) -> None:
-        self._check_soon()
+        if self.effective != DECK or self.cfg.get("applied"):
+            self._check_soon()
 
     async def on_app_changed(self, app_id: Optional[str]) -> None:
         # a game's exit is where InputPlumber's Xbox targets die (see the module docstring)
@@ -365,7 +372,7 @@ class Emulation(Module):
             self._check_soon()
 
     async def _on_hid(self, event: Dict[str, str]) -> None:
-        if event.get("ACTION") == "bind":
+        if event.get("ACTION") == "bind" and (self.effective != DECK or self.cfg.get("applied")):
             self._check_soon()
 
     async def _on_input(self, event: Dict[str, str]) -> None:

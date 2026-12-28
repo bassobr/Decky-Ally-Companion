@@ -27,6 +27,7 @@ import asyncio
 import glob
 import os
 import re
+import threading
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .. import device, paths, steam, userfs
@@ -45,6 +46,7 @@ PADDLE_ENTRIES = {"LeftPaddle1": "LeftGrip_Upper", "RightPaddle1": "RightGrip_Up
                   "LeftPaddle2": "LeftGrip", "RightPaddle2": "RightGrip"}
 _MAP_ID = re.compile(r"^capability_map_id:[ \t]*['\"]?([\w.-]+)", re.M)
 _REAR_CACHE: Dict[str, Any] = {"key": None, "value": None}
+_REAR_LOCK = threading.Lock()
 
 
 def target_buttons(text: str) -> Set[str]:
@@ -89,11 +91,17 @@ def rear_inputs() -> Dict[str, Any]:
     """Steam's rear-button entries something reaches through InputPlumber on this device:
     {"used": [...], "map": id, "file": path}, or {"used": None, "error": ...} when unknown."""
     device_file = gyro.override_path() if os.path.exists(gyro.override_path()) else gyro.stock_path()
-    key = (device_file, _mtimes(device_file, *CAPABILITY_MAP_DIRS))
-    if _REAR_CACHE["key"] == key:
-        return dict(_REAR_CACHE["value"])
+    with _REAR_LOCK:
+        cached_val = _REAR_CACHE["value"]
+        cached_file = cached_val.get("file") if isinstance(cached_val, dict) else None
+        key = (device_file, _mtimes(device_file, *CAPABILITY_MAP_DIRS, *([cached_file] if cached_file else [])))
+        if _REAR_CACHE["key"] == key:
+            return dict(cached_val)
     value = _rear_inputs(device_file)
-    _REAR_CACHE.update(key=key, value=value)
+    matched_file = value.get("file") if isinstance(value, dict) else None
+    new_key = (device_file, _mtimes(device_file, *CAPABILITY_MAP_DIRS, *([matched_file] if matched_file else [])))
+    with _REAR_LOCK:
+        _REAR_CACHE.update(key=new_key, value=value)
     return dict(value)
 
 
@@ -154,7 +162,7 @@ class GamepadLayout(Module):
 
     # ------------------------------------------------------------- state
     def is_applied(self) -> bool:
-        return bool(self.ui_result and self.ui_result.get("ok"))
+        return self.enabled and bool(self.ui_result and self.ui_result.get("ok"))
 
     def details(self) -> Dict[str, Any]:
         return {"ui": self.ui_result, "rear": rear_inputs()}

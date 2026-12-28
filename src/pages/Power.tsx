@@ -52,12 +52,13 @@ export function clampOrderedPpt(next: PptValues, changed: keyof PptValues, bound
   return { spl, sppt, fppt };
 }
 
-function PptSliders({ title, value, bounds, onChange }: {
-  title?: string; value: PptValues; bounds?: Record<string, PptBound>; onChange: (v: PptValues) => void;
+function PptSliders({ title, value, bounds, onChange, cancelSeq }: {
+  title?: string; value: PptValues; bounds?: Record<string, PptBound>; onChange: (v: PptValues) => void; cancelSeq: number;
 }) {
   const [local, setLocal] = useState<PptValues>(value);
   useEffect(() => setLocal(value), [value.spl, value.sppt, value.fppt]);
   const send = useDebounced((v: PptValues) => onChange(v));
+  useEffect(() => { if (cancelSeq > 0) send.cancel(); }, [cancelSeq]);
   const update = (k: keyof PptValues, v: number) => {
     const next = clampOrderedPpt({ ...local, [k]: v }, k, bounds);
     setLocal(next);
@@ -85,6 +86,7 @@ function OperatingMode({ m }: { m: ModuleStatus<PowerDetails> }) {
   const profiles = (d.availableProfiles ?? []).map((p) => ({ data: p, label: PROFILE_LABELS[p] ?? p }));
   const gpuLevels = (d.gpuAvailableLevels ?? []).map((lvl) => ({ data: lvl, label: GPU_LEVEL_LABELS[lvl] ?? lvl }));
   const [gpuClock, setGpuClock] = useState<number>(d.gpuClockMHz ?? 1600);
+  const [pptCancelSeq, setPptCancelSeq] = useState(0);
   useEffect(() => setGpuClock(d.gpuClockMHz ?? 1600), [d.gpuClockMHz]);
   const sendGpuClock = useDebounced((v: number) => void mod.options("power", { gpuClockMHz: v }));
 
@@ -103,32 +105,32 @@ function OperatingMode({ m }: { m: ModuleStatus<PowerDetails> }) {
   const pptBatVal: PptValues = d.pptBattery ?? { spl: 17, sppt: 22, fppt: 28 };
   return (
     <>
-      <DialogControlsSection>
-        <DialogControlsSectionHeader>Operating mode</DialogControlsSectionHeader>
-        {profiles.length > 0 && (
-          <>
-            <DropdownItem label="Active mode" rgOptions={modeOptions} selectedOption={d.activeMode ?? "balanced"}
-              description={d.onAc === true ? `On AC power · profile: ${d.currentProfile ?? "–"}`
+      {profiles.length > 0 && (
+        <DialogControlsSection>
+          <DialogControlsSectionHeader>Operating mode</DialogControlsSectionHeader>
+          <DropdownItem label="Active mode" rgOptions={modeOptions} selectedOption={d.activeMode ?? "balanced"}
+            description={d.pptOverride
+              ? "Running game sets its own PPT limits."
+              : d.onAc === true ? `On AC power · profile: ${d.currentProfile ?? "–"}`
                 : d.onAc === false ? `On battery · profile: ${d.currentProfile ?? "–"}`
                   : undefined}
-              onChange={(o) => void mod.action("power", "set_mode", { mode: o.data })} />
-            <ToggleField label="Switch profile automatically on charger plug/unplug"
-              description={d.gameOverride
-                ? "Paused while the running game uses its own performance profile."
-                : "Matches Armoury Crate SE by switching SteamOS performance profiles between AC and battery."}
-              checked={!!d.autoProfile}
-              onChange={(v) => void mod.options("power", { autoProfile: v })} />
-            {d.autoProfile && (
-              <>
-                <DropdownItem label="Profile on AC power" rgOptions={profiles} selectedOption={d.acProfile ?? "performance"}
-                  onChange={(o) => void mod.options("power", { acProfile: o.data })} />
-                <DropdownItem label="Profile on battery" rgOptions={profiles} selectedOption={d.batteryProfile ?? "balanced"}
-                  onChange={(o) => void mod.options("power", { batteryProfile: o.data })} />
-              </>
-            )}
-          </>
-        )}
-      </DialogControlsSection>
+            onChange={(o) => { setPptCancelSeq((n) => n + 1); void mod.action("power", "set_mode", { mode: o.data }); }} />
+          <ToggleField label="Switch profile automatically on charger plug/unplug"
+            description={d.gameOverride
+              ? "Paused while the running game uses its own performance profile."
+              : "Matches Armoury Crate SE by switching SteamOS performance profiles between AC and battery."}
+            checked={!!d.autoProfile}
+            onChange={(v) => void mod.options("power", { autoProfile: v })} />
+          {d.autoProfile && (
+            <>
+              <DropdownItem label="Profile on AC power" rgOptions={profiles} selectedOption={d.acProfile ?? "performance"}
+                onChange={(o) => void mod.options("power", { acProfile: o.data })} />
+              <DropdownItem label="Profile on battery" rgOptions={profiles} selectedOption={d.batteryProfile ?? "balanced"}
+                onChange={(o) => void mod.options("power", { batteryProfile: o.data })} />
+            </>
+          )}
+        </DialogControlsSection>
+      )}
       {d.pptSupported && (
         <DialogControlsSection>
           <DialogControlsSectionHeader>Manual TDP / PPT limits</DialogControlsSectionHeader>
@@ -139,22 +141,23 @@ function OperatingMode({ m }: { m: ModuleStatus<PowerDetails> }) {
           <ToggleField label="Manual PPT wattage limits"
             description="Sets SPL, SPPT and FPPT directly through asus-armoury and re-applies them after sleep or charger changes."
             checked={!!d.manualPpt}
-            onChange={(v) => void mod.options("power", { manualPpt: v })} />
+            onChange={(v) => { if (!v) setPptCancelSeq((n) => n + 1); void mod.options("power", { manualPpt: v }); }} />
           {d.manualPpt && (
             <>
               <ToggleField label="Different PPT limits for AC and battery" checked={!!d.splitPptAcBattery}
-                onChange={(v) => void mod.options("power", { splitPptAcBattery: v })} />
+                onChange={(v) => { setPptCancelSeq((n) => n + 1); void mod.options("power", { splitPptAcBattery: v }); }} />
               {!d.splitPptAcBattery ? (
-                <PptSliders value={pptVal} bounds={d.pptBounds} onChange={(v) => void mod.options("power", { ppt: v })} />
+                <PptSliders value={pptVal} bounds={d.pptBounds} cancelSeq={pptCancelSeq}
+                  onChange={(v) => void mod.options("power", { ppt: v })} />
               ) : (
                 <>
-                  <PptSliders title="On AC power" value={pptAcVal} bounds={d.pptBounds}
+                  <PptSliders title="On AC power" value={pptAcVal} bounds={d.pptBounds} cancelSeq={pptCancelSeq}
                     onChange={(v) => void mod.options("power", { pptAc: v })} />
-                  <PptSliders title="On battery" value={pptBatVal} bounds={d.pptBounds}
+                  <PptSliders title="On battery" value={pptBatVal} bounds={d.pptBounds} cancelSeq={pptCancelSeq}
                     onChange={(v) => void mod.options("power", { pptBattery: v })} />
                 </>
               )}
-              <ButtonItem layout="below" onClick={() => void mod.action("power", "restore_ppt_defaults")}>
+              <ButtonItem layout="below" onClick={() => { setPptCancelSeq((n) => n + 1); void mod.action("power", "restore_ppt_defaults"); }}>
                 Restore firmware PPT defaults
               </ButtonItem>
             </>
@@ -171,11 +174,11 @@ function OperatingMode({ m }: { m: ModuleStatus<PowerDetails> }) {
           <ToggleField label="Control GPU performance level"
             description={`Active: ${d.gpuCurrentLevel ?? "auto"}${d.gpuCurrentLevel === "manual" && d.gpuCurrentClockMHz ? ` (${d.gpuCurrentClockMHz} MHz)` : ""}`}
             checked={!!d.gpuControl}
-            onChange={(v) => void mod.options("power", { gpuControl: v })} />
+            onChange={(v) => { if (!v) sendGpuClock.cancel(); void mod.options("power", { gpuControl: v }); }} />
           {d.gpuControl && (
             <>
               <DropdownItem label="GPU performance level" rgOptions={gpuLevels} selectedOption={d.gpuLevel ?? "auto"}
-                onChange={(o) => void mod.options("power", { gpuLevel: o.data })} />
+                onChange={(o) => { if (o.data !== "manual") sendGpuClock.cancel(); void mod.options("power", { gpuLevel: o.data }); }} />
               {d.gpuLevel === "manual" && (
                 <SliderField label="Manual GPU clock" value={gpuClock}
                   min={d.gpuClockMinMHz ?? 600} max={d.gpuClockMaxMHz ?? 2900} step={50} showValue valueSuffix=" MHz"
@@ -192,7 +195,9 @@ function OperatingMode({ m }: { m: ModuleStatus<PowerDetails> }) {
 
 function CpuBoost({ m }: { m: ModuleStatus<CpuBoostDetails> }) {
   const d = m.details;
+  const game = useModule("profiles")?.details.runningApp ?? null;
   const slips = d.capSlips !== false; // false: the cap survives charger events on this device
+  const active = d.override != null ? d.override : m.enabled;
   return (
     <DialogControlsSection>
       <DialogControlsSectionHeader>CPU</DialogControlsSectionHeader>
@@ -201,7 +206,11 @@ function CpuBoost({ m }: { m: ModuleStatus<CpuBoostDetails> }) {
           ? "Cooler and quieter. The firmware drops the frequency cap on every charger plug; this re-sends it."
           : "Cooler and quieter: the CPU stays at its base clock."}
         onChange={(on) => void mod.enable("cpu_boost", on)} />
-      {isActive(m) && m.enabled && (
+      {isActive(m) && d.override != null && (
+        <Field focusable label={`${game ? appName(game) : "The running game"} sets CPU boost ${d.override ? "off" : "on"}`}
+          description="Change it under Game profiles. The switch above applies when the game exits." />
+      )}
+      {isActive(m) && active && (
         <>
           <ToggleField label="Re-send the cap on charger events" checked={slips && !!d.refreshOnCharger} disabled={!slips}
             description={slips ? undefined : "Not needed on this device: the cap survives charger events."}
@@ -230,17 +239,24 @@ function FanCurve({ m }: { m: ModuleStatus<FanDetails> }) {
 
 function Fan({ m, live }: { m: ModuleStatus<FanDetails>; live: LiveValues | null }) {
   const d = m.details;
+  const game = useModule("profiles")?.details.runningApp ?? null;
   const [edit, setEdit] = useState(false);
+  const canEditGlobal = isActive(m) && !d.override && (d.fixedByOs || m.enabled);
   return (
     <DialogControlsSection>
       <DialogControlsSectionHeader>Fans</DialogControlsSectionHeader>
       {d.fixedByOs ? (
-        <ToggleField label="Pin the fan curve" checked={false} disabled description={m.message || "Not needed"}
+        <ToggleField label="Pin the fan curve after sleep" checked={false} disabled
+          description={d.hasCustom ? `Custom curve active for ${d.profile ?? "profile"}. Sleep failsafe pinning is not needed on SteamOS 3.9.2+.` : (m.message || "Not needed on SteamOS 3.9.2+")}
           onChange={() => undefined} />
       ) : (
         <ModuleToggle m={m} label="Pin the fan curve"
           description="Stops both fans from getting stuck at full speed after sleep. Keeps each profile's curve."
           onChange={(on) => void mod.enable("fan", on)} />
+      )}
+      {isActive(m) && d.override && (
+        <Field focusable label={`${game ? appName(game) : "The running game"} uses its own fan curve`}
+          description="Change it under Game profiles. Global curves apply when the game exits." />
       )}
       {isActive(m) && (
         <>
@@ -249,13 +265,17 @@ function Fan({ m, live }: { m: ModuleStatus<FanDetails>; live: LiveValues | null
           <InfoField label="CPU temperature" value={live?.cpu.tempC != null ? `${Math.round(live.cpu.tempC)} °C` : null} />
         </>
       )}
-      {isActive(m) && m.enabled && !d.fixedByOs && (
+      {canEditGlobal && (
         <>
-          <ToggleField label="Edit the curve of this profile" checked={edit} onChange={setEdit} />
+          <ToggleField label={`Custom fan curve for ${d.profile ?? "this profile"}`} checked={edit}
+            description={d.hasCustom ? "Custom curve active for this profile." : "Starts from the current curve; safe floor enforced from 85 °C."}
+            onChange={setEdit} />
           {edit && <FanCurve m={m} />}
-          <ButtonItem layout="below" onClick={() => void mod.action("fan", "restore_factory")}>
-            Restore the factory curve for this profile
-          </ButtonItem>
+          {(d.hasCustom || (!d.fixedByOs && m.enabled)) && (
+            <ButtonItem layout="below" onClick={() => void mod.action("fan", "restore_factory")}>
+              Restore the factory curve for this profile
+            </ButtonItem>
+          )}
         </>
       )}
     </DialogControlsSection>
@@ -288,10 +308,13 @@ function Battery({ m, live }: { m: ModuleStatus<BatteryDetails>; live: LiveValue
   const limitBy = partBlockedBy(m, "charge_limit");
   const mcuBy = partBlockedBy(m, "mcu_powersave");
   if (!m.supported) return null;
+  const cap = b?.capacity ?? d.capacity;
+  const st = b?.status ?? d.status;
+  const chargeText = cap != null ? [`${cap} %`, st].filter(Boolean).join(" · ") : null;
   return (
     <DialogControlsSection>
       <DialogControlsSectionHeader>Battery</DialogControlsSectionHeader>
-      <InfoField label="Charge" value={b?.capacity != null ? `${b.capacity} % · ${b.status}` : null} />
+      <InfoField label="Charge" value={chargeText} />
       <InfoField label="Health" value={d.healthPct != null ? `${d.healthPct} % (${d.energyFullWh} of ${d.energyDesignWh} Wh)` : null} />
       <InfoField label={power.label} value={power.value} />
       {d.chargeLimitSupported && limitBy && <TakenField label="Charge limit" by={limitBy} />}
@@ -307,13 +330,13 @@ function Battery({ m, live }: { m: ModuleStatus<BatteryDetails>; live: LiveValue
           {d.fullOnce ? "Cancel the full charge" : "Charge to 100 % once"}
         </ButtonItem>
       )}
-      {d.mcuPowersave !== null && mcuBy && <TakenField label="Controller power saving in sleep" by={mcuBy} />}
-      {d.mcuPowersave !== null && !mcuBy && (
+      {d.mcuPowersave != null && mcuBy && <TakenField label="Controller power saving in sleep" by={mcuBy} />}
+      {d.mcuPowersave != null && !mcuBy && (
         <ToggleField label="Controller power saving in sleep" checked={!!d.mcuPowersave}
           description="On: less drain in sleep, but the controller forgets vibration and lighting settings (this plugin re-sends them)."
           onChange={(on) => void mod.action("battery", "set_mcu_powersave", { on })} />
       )}
-      {d.bootSound !== null && (
+      {d.bootSound != null && (
         <ToggleField label="Boot sound" checked={!!d.bootSound} onChange={(on) => void mod.action("battery", "set_boot_sound", { on })} />
       )}
       {d.pendingReboot && <InfoField label="Firmware setting changed" value="takes effect after a reboot" />}

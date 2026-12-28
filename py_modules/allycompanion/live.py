@@ -24,7 +24,9 @@ def cpu() -> Dict[str, Any]:
     for pol in sysfs.sorted_glob(POLICY_GLOB):
         c = sysfs.read_int(os.path.join(pol, "scaling_cur_freq"))
         m = sysfs.read_int(os.path.join(pol, "scaling_max_freq"))
-        hw_max = hw_max or sysfs.read_int(os.path.join(pol, "cpuinfo_max_freq"))
+        hm = sysfs.read_int(os.path.join(pol, "cpuinfo_max_freq"))
+        if hm is not None and (hw_max is None or hm > hw_max):
+            hw_max = hm
         if c is not None:
             cur.append(c)
         if m is not None:
@@ -48,11 +50,14 @@ def gpu() -> Dict[str, Any]:
     for path in sysfs.sorted_glob("sys/class/drm/card[0-9]/device/gpu_busy_percent"):
         busy = sysfs.read_int(path)
         break
+    apu_w = _hwmon_value("amdgpu", "power1_average", 1e6)
+    if apu_w is None:
+        apu_w = _hwmon_value("amdgpu", "power1_input", 1e6)
     return {
         "tempC": _hwmon_value("amdgpu", "temp1_input", 1000),
         "clockMHz": _hwmon_value("amdgpu", "freq1_input", 1e6),
         "busyPct": busy,
-        "apuW": _hwmon_value("amdgpu", "power1_average", 1e6),
+        "apuW": apu_w,
     }
 
 

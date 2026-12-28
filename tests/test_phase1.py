@@ -106,16 +106,23 @@ def test_display_handles_ebusy_compositor_lock(sysroot, monkeypatch):
     p = "sys/class/drm/card0-eDP-1/amdgpu/panel_power_savings"
     _write(sysroot, p, "0\n")
 
+    writes = []
+
     def fake_write(path, value):
+        writes.append((path, value))
         raise OSError(errno.EBUSY, "Device or resource busy")
 
     monkeypatch.setattr(sysfs, "write_str", fake_write)
     m = _mod(display.Display, {"enabled": True, "variBright": 2})
+    # details() must NEVER write sysfs (preserves conflict no-write guarantee)
+    assert m.details()["variBrightLocked"] is False and writes == []
+    # apply() detects EBUSY cleanly without raising or setting last_error
+    asyncio.run(m.apply())
     d = m.details()
     assert d["variBrightLocked"] is True
     assert "Gamescope" in d["variBrightReason"]
-    with pytest.raises(RuntimeError, match="Gamescope"):
-        asyncio.run(m.apply())
+    assert m.last_error == ""
+    assert m.refine("not_applied", "", d)[0] == "info"
 
 
 # ------------------------------------------------------------------ Lighting parity

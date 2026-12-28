@@ -15,25 +15,29 @@ import { openPage } from "./navigation";
 import { warnings } from "./status";
 import { usePluginState } from "./store";
 import { t } from "./strings";
+import { FRONTEND_VERSION } from "./version";
 
 const SETTINGS = "/settings";
 const ROUTE = "/settings/ally-companion";
 const MAX_DEPTH = 4;
 
 function Entry() {
-  const s = usePluginState().state;
+  const { state: s, error, unloaded } = usePluginState();
+  const stale = unloaded || (!!s && s.version !== FRONTEND_VERSION);
   const w = s ? warnings(s) : [];
+  const desc = stale ? t.staleUi : error ? `${t.backendError}: ${error}` : !s ? "Loading…" : (w.length ? w.join(" · ") : t.allGood);
   return (
     <DialogBody>
       <DialogControlsSection>
-        <Field label={s?.device.model ?? t.title} description={w.length ? w.join(" · ") : t.allGood} />
-        <ButtonItem layout="below" onClick={() => openPage("overview")}>Open Ally Companion</ButtonItem>
+        <Field label={s?.device.model ?? t.title} description={desc} />
+        {!stale && <ButtonItem layout="below" onClick={() => openPage("overview")}>Open {t.title}</ButtonItem>}
       </DialogControlsSection>
     </DialogBody>
   );
 }
 
 const wrapped = new Map<unknown, unknown>();
+let active = false;
 
 function inject(ret: any): boolean {
   const nav = findInReactTree(ret, (x: any) => Array.isArray(x?.pages) && x.pages.some((p: any) => p?.route?.startsWith?.(SETTINGS)));
@@ -49,6 +53,7 @@ function wrap(type: any, depth: number): any {
   if (wrapped.has(type)) return wrapped.get(type);
   const fn = function (this: unknown, ...args: unknown[]): ReactNode {
     const ret: any = type.apply(this, args);
+    if (!active) return ret;
     try {
       if (!inject(ret) && depth < MAX_DEPTH && ret?.type) return { ...ret, type: wrap(ret.type, depth + 1) };
     } catch (e) {
@@ -61,15 +66,19 @@ function wrap(type: any, depth: number): any {
 }
 
 const patch = (props: any) => {
+  if (!active) return props;
   const child = props.children;
   if (child?.type && !child.__allyCompanion) props.children = { ...child, type: wrap(child.type, 0), __allyCompanion: true };
   return props;
 };
 
 export function addSettingsEntry(): void {
+  active = true;
   routerHook.addPatch(SETTINGS, patch);
 }
 
 export function removeSettingsEntry(): void {
+  active = false;
+  wrapped.clear();
   routerHook.removePatch(SETTINGS, patch);
 }

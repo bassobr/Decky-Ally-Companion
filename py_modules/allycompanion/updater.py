@@ -22,6 +22,8 @@ from .util import run
 
 STAGING = "/run/ally-companion-update"  # root only; cleared when the backend starts
 MAX_ZIP = 128 << 20
+MAX_META = 1 << 20
+CURL_HTTPS = ("--proto", "=https", "--proto-redir", "=https")
 
 
 def parse_version(v: str) -> Tuple[int, int, int, int, str]:
@@ -43,8 +45,9 @@ def is_newer(latest: str, current: str) -> bool:
 def fetch_latest(repo: str = GITHUB_REPO) -> Optional[Dict[str, Any]]:
     """The latest release, or None while the repository has none."""
     url = f"https://api.github.com/repos/{repo}/releases/latest"
-    r = run(["curl", "-fsSL", "--max-time", "20", "-A", USER_AGENT, "-H", "Accept: application/vnd.github+json",
-             "-H", "X-GitHub-Api-Version: 2022-11-28", url], timeout=30)
+    r = run(["curl", "-fsSL", *CURL_HTTPS, "--max-time", "20", "--max-filesize", str(MAX_META),
+             "-A", USER_AGENT, "-H", "Accept: application/vnd.github+json",
+             "-H", "X-GitHub-Api-Version: 2022-11-28", "--", url], timeout=30)
     if r.rc == 22 and "error: 404" in r.err:
         return None
     if not r.ok:
@@ -97,7 +100,8 @@ def parse_sums(text: str) -> Dict[str, str]:
 
 def _fetch_text(url: str, timeout: int = 30) -> str:
     """Small release assets straight into memory: no files in the user-owned data directory."""
-    r = run(["curl", "-fsSL", "--max-time", str(timeout), "-A", USER_AGENT, url], timeout=timeout + 5)
+    r = run(["curl", "-fsSL", *CURL_HTTPS, "--max-time", str(timeout), "--max-filesize", str(MAX_META),
+             "-A", USER_AGENT, "--", url], timeout=timeout + 5)
     if not r.ok:
         raise RuntimeError(f"download failed: {url.rsplit('/', 1)[-1]} (rc={r.rc})")
     return r.out
@@ -136,11 +140,11 @@ def download_verified(release: Dict[str, Any], staging: str = STAGING) -> Dict[s
     """Download the verified release's zip into a root-only directory, check it against the signed
     SHA-256 and return the release with a file:// artifact for Decky's installer."""
     clear_staging(staging)
-    os.makedirs(staging, mode=0o700)
+    os.makedirs(staging, mode=0o700, exist_ok=True)
     os.chmod(staging, 0o700)
     dest = os.path.join(staging, RELEASE_ZIP_TEMPLATE.format(version=release["version"]))
-    r = run(["curl", "-fsSL", "--max-time", "300", "--max-filesize", str(MAX_ZIP), "-A", USER_AGENT, "-o", dest,
-             release["artifact"]], timeout=320)
+    r = run(["curl", "-fsSL", *CURL_HTTPS, "--max-time", "300", "--max-filesize", str(MAX_ZIP),
+             "-A", USER_AGENT, "-o", dest, "--", release["artifact"]], timeout=320)
     if not r.ok:
         clear_staging(staging)
         raise RuntimeError(f"download failed (rc={r.rc}): {r.err.strip()[:160]}")

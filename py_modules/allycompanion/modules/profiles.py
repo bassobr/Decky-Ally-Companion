@@ -25,7 +25,7 @@ from ..module import Module
 from .emulation import MODES as EMULATION_MODES
 from .fan import sanitize as sanitize_curve
 from .lighting import clean_values as clean_light
-from .power import clean_gpu, clean_ppt, ppt_bounds
+from .power import PROFILE_SETTLE_S, clean_gpu, clean_ppt, ppt_bounds
 from .vibration import clamp
 
 # part name -> module that takes it as an override
@@ -133,8 +133,10 @@ class Profiles(Module):
         return conflicts.blocked_by(self.ctx.blocked, mid, feature)
 
     async def start(self) -> None:
-        # a game's profile may still be active from before a restart of the plugin
-        if self.cfg.get("perfBaseline"):
+        if self.running_app:
+            await self._push(self.apps().get(self.running_app))
+        elif self.cfg.get("perfBaseline"):
+            # a game's profile may still be active from before a restart of the plugin
             await self._performance(None)
 
     async def on_conflicts_changed(self) -> None:
@@ -145,35 +147,47 @@ class Profiles(Module):
         await self._push(self.apps().get(app_id) if app_id else None)
 
     async def _push(self, entry: Optional[Dict[str, Any]]) -> None:
-        mods = self.ctx.modules if self.ctx else {}
-        for part, mid in OVERRIDES.items():
-            m = mods.get(mid)
-            if m is None or not m.supported()[0]:
-                continue
-            # a part another plugin drives is cleared, so nothing stale comes back when it is gone;
-            # the module writes nothing while that plugin is there
-            values = None if self.part_blocked_by(part) else (entry or {}).get(part)
+        async with self._lock:
+            mods = self.ctx.modules if self.ctx else {}
+            perf_changed = False
             try:
-                await m.set_override(values if values else None)  # type: ignore[attr-defined]
-                await m.notify()  # the pages show the values in force; a profile edit changes them too
+                perf_changed = await self._performance((entry or {}).get("performance"))
             except Exception:  # noqa: BLE001
-                logger.exception("[profiles] %s override failed", part)
-        try:
-            await self._performance((entry or {}).get("performance"))
+                logger.exception("[profiles] performance profile failed")
+            if perf_changed:
+                # Let steamos-manager / asus-wmi settle before applying PPT and fan overrides
+                await asyncio.sleep(PROFILE_SETTLE_S)
             power_mod = mods.get("power")
             if power_mod is not None and power_mod.supported()[0]:
-                power_ov: Dict[str, Any] = {}
-                if entry and not self.part_blocked_by("ppt") and entry.get("ppt"):
-                    power_ov["ppt"] = entry["ppt"]
-                if entry and not self.part_blocked_by("gpu") and entry.get("gpu"):
-                    power_ov["gpu"] = entry["gpu"]
-                await power_mod.set_override(power_ov if power_ov else None)  # type: ignore[attr-defined]
-                await power_mod.notify()
-        except Exception:  # noqa: BLE001
-            logger.exception("[profiles] performance/power profile failed")
+                try:
+                    power_ov: Dict[str, Any] = {}
+                    if entry and not self.part_blocked_by("ppt") and entry.get("ppt"):
+                        power_ov["ppt"] = entry["ppt"]
+                    if entry and not self.part_blocked_by("gpu") and entry.get("gpu"):
+                        power_ov["gpu"] = entry["gpu"]
+                    await power_mod.set_override(power_ov if power_ov else None)  # type: ignore[attr-defined]
+                    if perf_changed and not power_ov and not power_mod.blocked_by():
+                        # When a game with a performance profile ends, re-apply global PPT/Turbo if active
+                        if not (entry and entry.get("performance")):
+                            await power_mod.reapply_if_enabled(force=True)
+                    await power_mod.notify()
+                except Exception:  # noqa: BLE001
+                    logger.exception("[profiles] power override failed")
+            for part, mid in OVERRIDES.items():
+                m = mods.get(mid)
+                if m is None or not m.supported()[0]:
+                    continue
+                # a part another plugin drives is cleared, so nothing stale comes back when it is gone;
+                # the module writes nothing while that plugin is there
+                values = None if self.part_blocked_by(part) else (entry or {}).get(part)
+                try:
+                    await m.set_override(values if values else None)  # type: ignore[attr-defined]
+                    await m.notify()  # the pages show the values in force; a profile edit changes them too
+                except Exception:  # noqa: BLE001
+                    logger.exception("[profiles] %s override failed", part)
 
-    async def _performance(self, values: Optional[Dict[str, Any]]) -> None:
-        """Set the game's platform profile, remembering the one to go back to."""
+    async def _performance(self, values: Optional[Dict[str, Any]]) -> bool:
+        """Set the game's platform profile, remembering the one to go back to; True if profile changed."""
         wanted = (values or {}).get("profile")
         baseline = self.cfg.get("perfBaseline")
         by = self.part_blocked_by(PERFORMANCE)
@@ -181,7 +195,7 @@ class Profiles(Module):
             if baseline:
                 self.update_cfg({"perfBaseline": None})
                 logger.info("[profiles] %s drives the performance profile: not restoring %s", by, baseline)
-            return
+            return False
         if wanted:
             current = await asyncio.to_thread(get_perf_profile)
             if baseline is None:
@@ -189,6 +203,8 @@ class Profiles(Module):
             if current != wanted:
                 await asyncio.to_thread(set_perf_profile, wanted)
                 logger.info("[profiles] performance profile %s", wanted)
+                return True
+            return False
         elif baseline:
             target = baseline
             power_mod = self.ctx.modules.get("power") if self.ctx else None
@@ -196,9 +212,14 @@ class Profiles(Module):
                 desired = await asyncio.to_thread(power_mod.desired_profile)  # type: ignore[attr-defined]
                 if desired:
                     target = desired
-            await asyncio.to_thread(set_perf_profile, target)
+            current = await asyncio.to_thread(get_perf_profile)
+            changed = current != target
+            if changed:
+                await asyncio.to_thread(set_perf_profile, target)
             self.update_cfg({"perfBaseline": None})
             logger.info("[profiles] performance profile back to %s", target)
+            return changed
+        return False
 
     async def set_app(self, appId: str, part: str, values: Optional[Dict[str, Any]] = None, name: str = "") -> None:  # noqa: N803
         """Set (values) or clear (None) one part of a game's profile."""
@@ -215,7 +236,11 @@ class Profiles(Module):
             by = self.part_blocked_by(part)
             if by:
                 raise RuntimeError(f"{by} is installed and drives this; uninstall it in Decky first")
-            clean = clean_part(part, values)
+            if part == "gpu" and self.ctx and "power" in self.ctx.modules:
+                lo, hi = getattr(self.ctx.modules["power"], "_gpu_bounds", (600, 2900))
+                clean = clean_gpu(values, lo, hi)
+            else:
+                clean = clean_part(part, values)
             if clean is None:
                 raise ValueError(f"invalid {part} settings")
             entry[part] = clean

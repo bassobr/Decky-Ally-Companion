@@ -97,6 +97,12 @@ _dump: Tuple[float, List[Dict[str, Any]]] = (0.0, [])
 _dump_lock = threading.Lock()
 
 
+def invalidate_dump_cache() -> None:
+    global _dump
+    with _dump_lock:
+        _dump = (0.0, [])
+
+
 def pw_dump(max_age: float = 0.0) -> List[Dict[str, Any]]:
     """The PipeWire graph (a few hundred KB of JSON); `max_age` reuses a dump that young, so the
     modules of one status round share it. Watchers ask for a fresh one."""

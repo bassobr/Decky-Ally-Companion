@@ -114,7 +114,7 @@ class Registry:
                         await self._hook(mid, m, "start")
                 elif not now and parts_old != parts_new:
                     logger.info("[%s] parts driven by other plugins: %s", mid, parts_new or "none")
-                    if mid in self.started:
+                    if mid in self.started and mid != "profiles":
                         await self._hook(mid, m, "on_conflicts_changed")
                 await m.notify()  # also when only the name of the plugin that drives it changed
             prof = self.modules.get("profiles")
@@ -126,12 +126,13 @@ class Registry:
         while True:
             await asyncio.sleep(CONFLICT_POLL_S)
             try:
-                if conflicts.refresh() or self.blocked != self._settled:
+                if await asyncio.to_thread(conflicts.refresh) or self.blocked != self._settled:
                     await self.sync_conflicts()
             except Exception:  # noqa: BLE001
                 logger.exception("conflict check failed")
 
     def check_not_blocked(self, mid: str) -> None:
+        self.check_conflicts()
         if mid in self.blocked:
             raise RuntimeError(f"{self.blocked[mid]} is installed and drives the same hardware; "
                                f"uninstall it in Decky first")
@@ -165,23 +166,28 @@ class Registry:
             await asyncio.gather(*(self._hook(mid, m, hook, *args) for mid, m in targets))
             return
         for mid, m in targets:
+            if skip_blocked and mid in self.blocked:
+                continue
             await self._hook(mid, m, hook, *args)
 
     async def start(self) -> None:
-        self.refresh_blocked()
-        self._settled = self.blocked
-        for mid, m in self.modules.items():
-            if not m.supported()[0]:
-                continue
-            try:
-                await m.prepare(self.blocked.get(mid))
-            except Exception:  # noqa: BLE001
-                logger.exception("[%s] prepare failed", mid)
-        for mid, m in self.modules.items():  # left over from before the other plugin came
-            if mid in self.blocked:
-                await self._hook(mid, m, "release", self.blocked[mid])
-        self.started = {mid for mid, m in self.modules.items() if mid not in self.blocked and m.supported()[0]}
-        await self._each("start")
+        if self._conflict_lock is None:
+            self._conflict_lock = asyncio.Lock()
+        async with self._conflict_lock:
+            self.set_blocked(await asyncio.to_thread(conflicts.blocked))
+            self._settled = self.blocked
+            for mid, m in self.modules.items():
+                if not m.supported()[0]:
+                    continue
+                try:
+                    await m.prepare(self.blocked.get(mid))
+                except Exception:  # noqa: BLE001
+                    logger.exception("[%s] prepare failed", mid)
+            for mid, m in self.modules.items():  # left over from before the other plugin came
+                if mid in self.blocked:
+                    await self._hook(mid, m, "release", self.blocked[mid])
+            self.started = {mid for mid, m in self.modules.items() if mid not in self.blocked and m.supported()[0]}
+            await self._each("start")
         spawn(self._conflict_watch())
         if self.ctx and self.ctx.uevent:
             for subsystem in LATE_SUBSYSTEMS:
@@ -270,18 +276,23 @@ class Registry:
             for k in (keep or {}).get(mid, ()):
                 if k in m.cfg:
                     new[k] = m.cfg[k]
-            m.cfg.clear()
-            m.cfg.update(new)  # same dict object as in the settings tree
             done.append(mid)
             if not m.supported()[0] or mid in self.blocked:
+                m.cfg.clear()
+                m.cfg.update(new)  # same dict object as in the settings tree
                 continue
             try:
                 await m.stop()
-                if m.toggle and was_enabled and not m.enabled:
+                if m.toggle and was_enabled and not bool(new.get("enabled", False)):
                     await m.revert()
+                m.cfg.clear()
+                m.cfg.update(new)
+                m.last_error = ""
                 self.started.add(mid)
                 await m.start()
             except Exception as e:  # noqa: BLE001
+                m.cfg.clear()
+                m.cfg.update(new)
                 logger.exception("[%s] restore failed", mid)
                 m.last_error = f"restore failed: {e}"
         if self.ctx:
